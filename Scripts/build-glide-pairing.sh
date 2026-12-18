@@ -1,7 +1,8 @@
 #!/bin/bash
 # Work on a private build copy. Keep DeviceHub's pinned checkout and verification intact.
 set -euo pipefail
-cd "$(dirname "$0")/../.build/devicehub"
+project_root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$project_root/.build/devicehub"
 python3 BuildSupport/bootstrap_idevice.py
 out="$PWD/../glide-pairing"
 mkdir -p "$out"/{Rust,Vendor}
@@ -9,8 +10,25 @@ cp -R Scripts BuildSupport "$out/"
 rsync -a --exclude=.git Vendor/idevice/ "$out/Vendor/idevice/"
 cp -R Rust/{Cargo.toml,Cargo.lock,DeviceHubFFI} "$out/Rust/"
 cd "$out"
-python3 - <<'PY'
+python3 - "$project_root" <<'PY'
+import hashlib
+import json
 from pathlib import Path
+import subprocess
+import sys
+
+project = Path(sys.argv[1])
+lock = Path('Rust/Cargo.lock')
+lock_spec = json.loads((project / 'dependencies.json').read_text())['deviceHub']['rustLockPatch']
+lock_patch = project / lock_spec['path']
+if hashlib.sha256(lock.read_bytes()).hexdigest() != lock_spec['before']:
+    raise SystemExit('Pinned Device Hub Cargo.lock checksum differs.')
+if hashlib.sha256(lock_patch.read_bytes()).hexdigest() != lock_spec['sha256']:
+    raise SystemExit('Device Hub Cargo.lock patch checksum differs.')
+subprocess.run(['patch', '--batch', '--forward', '-F', '0', str(lock), str(lock_patch)], check=True)
+if hashlib.sha256(lock.read_bytes()).hexdigest() != lock_spec['after']:
+    raise SystemExit('Patched Device Hub Cargo.lock checksum differs.')
+
 def patch(path, changes):
     p = Path(path)
     s = p.read_text()
@@ -18,7 +36,18 @@ def patch(path, changes):
         assert s.count(before)==1, before
         s = s.replace(before,after)
     p.write_text(s)
+patch('Vendor/idevice/idevice/Cargo.toml', [
+('rsa = { version = "0.9", optional = true, features = ["sha2"] }',
+ 'rsa = { version = "0.9", optional = true, features = ["sha2"] }\nrand_core = { version = "0.6", optional = true, features = ["getrandom"] }'),
+('  "dep:sha2",\n  "dep:rsa",\n]\nrestore = [', '  "dep:sha2",\n  "dep:rand_core",\n]\nrestore = [')])
+# Remote pairing uses Ed25519. Import its signing trait and the OS RNG directly.
+patch('Vendor/idevice/idevice/src/remote_pairing/mod.rs', [
+('use ed25519_dalek::{Signature, VerifyingKey};', 'use ed25519_dalek::{Signature, Signer, VerifyingKey};'),
+('use rsa::{rand_core::OsRng, signature::SignerMut};', 'use rand_core::OsRng;')])
+patch('Vendor/idevice/idevice/src/remote_pairing/rp_pairing_file.rs', [
+('use rsa::rand_core::OsRng;', 'use rand_core::OsRng;')])
 patch('Vendor/idevice/idevice/src/remote_pairing/responder.rs', [
+('use rsa::signature::SignerMut as _;', 'use ed25519_dalek::Signer as _;'),
 ('    inner: R,\n    host_info: PairableHostInfo,','    inner: R,\n    pending_code: Option<Zeroizing<String>>,\n    host_info: PairableHostInfo,'),
 ('            sequence_number: 0,','            pending_code: None,\n            sequence_number: 0,'),
 ('    pub fn new(inner: R, host_info: PairableHostInfo) -> Self {','''    pub fn new_code() -> Zeroizing<String> {
