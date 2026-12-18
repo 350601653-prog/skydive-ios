@@ -16,8 +16,9 @@
 
 Skydive lets you talk to your iPhone across apps. It shares the screen and microphone with OpenAI, then translates the assistant’s commands into taps, swipes, typing, and Home presses. Once you’ve installed and paired the app, you can unplug the Mac.
 
-**Unofficial personal project · v0.16.0 · Build 39**<br>
-This client uses an experimental ChatGPT connection. You need an account with Skydive access. Service changes can break sign-in or live sessions.
+> [!NOTE]
+> **Unofficial iOS client · v0.22.1 · Build 54**<br>
+> This independent project has no affiliation with or endorsement from OpenAI or Apple. It requires a ChatGPT account with Skydive access. The connection is experimental, and service changes can break sign-in or live sessions.
 
 ## First session
 
@@ -82,6 +83,20 @@ The [build script](Scripts/build-macos.sh) fetches the pinned dependencies, buil
 - **Your usage** · **Settings → Usage & last run** shows available account limits and estimates the change during a session. Rounding, delayed updates and other activity can affect the estimate.
 - **Your safety** · A delivered tap can still hit the wrong target. Supervise actions, silence sensitive notifications and pause before opening private screens. Avoid purchases, passwords and destructive actions.
 
+### Screen capture and microphone
+
+Skydive streams a sequence of screenshots over WebRTC. It skips duplicate frames, waits for fresh images after taps and checks whether a list is still moving after a scroll. Fast animations can still make the next action take longer.
+
+Use **Settings → Test microphone** to check sound locally without starting a session. **Test phone control** checks screenshot capture over the local VPN. Neither test sends audio or screenshots to OpenAI.
+
+<details>
+<summary><strong>Why we left out HEVC capture and Automation Mode</strong></summary>
+
+- **HEVC display streaming.** During testing, both Skydive and Voice Memos received silence, even after Skydive closed. Restarting the iPhone restored sound. An [Apple engineer explains](https://developer.apple.com/forums/thread/837948) that interactive Device Hub sessions disable microphone and camera input for privacy. That makes the display service a likely cause. We couldn't confirm why the silence persisted or isolate the codec itself.
+- **Automation Mode.** We tried reading the accessibility state of switches before tapping them. iOS sometimes requested a passcode on every session, startup could stall, and the automation indicator sometimes remained after Stop. This build uses screenshots to locate controls. Check important results, especially alarms.
+
+</details>
+
 ## Inside the app
 
 | Layer | What it does |
@@ -98,7 +113,7 @@ The [build script](Scripts/build-macos.sh) fetches the pinned dependencies, buil
 
 ```sh
 set -e
-for check in live reconnect login diagnostics renderer glass; do
+for check in audio live reconnect login diagnostics renderer glass; do
   bash "Scripts/test-${check}.sh"
 done
 ```

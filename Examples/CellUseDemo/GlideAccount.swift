@@ -185,7 +185,7 @@ struct SessionVault {
         request.setValue("Bearer " + current.access, forHTTPHeaderField:"Authorization")
         request.setValue(current.accountID, forHTTPHeaderField:"ChatGPT-Account-Id")
         request.setValue("application/json", forHTTPHeaderField:"Content-Type")
-        request.setValue("Glide/0.16.0 (iOS) SkydiveEvents/1",forHTTPHeaderField:"User-Agent")
+        request.setValue("Glide/0.22.1 (iOS) SkydiveEvents/1",forHTTPHeaderField:"User-Agent")
         request.setValue("glide",forHTTPHeaderField:"originator")
         // Freefall's macOS command vocabulary maps mouse motion to touch coordinates.
         let computer: [String:Any] = ["platform":"macos","reasoning_effort":"low","command_extensions":["hangup"],
@@ -203,6 +203,10 @@ struct SessionVault {
         Only when a spoken request requires another app, issue computer.press with key home from Skydive, then wait for the Home Screen.
         Carry out the complete spoken request, including follow-up steps after opening an app.
         Coordinates are absolute image pixels from the top left. A left click taps. Drag to swipe. Use computer.text for short ASCII text.
+        In a sorted list, read the visible range before moving. Drag up for later entries, down for earlier ones.
+        Use short overlapping drags, wait for the list to stop, and compare rows before moving again. If you overshoot, halve the correction.
+        For alarms, check AM/PM, the requested bounds and each switch. Only tap matching switches that need changing.
+        Verify each change and cover the entire requested range. If a time is ambiguous, ask before changing it.
         To open an app, tap its visible icon. Otherwise use Home or show_desktop to leave the current app, then the spotlight hotkey
         on Home to open iPhone Search. \(search)
         Do not use browser links, URL schemes, web search results or macOS keyboard shortcuts. Verify each screen change before continuing.

@@ -19,12 +19,13 @@ enum GlideReconnectError: Error {
         if readyToStream { return }
         guard agentRun?.active != true, !pairing else { throw GlideReconnectError.busy }
         // Allow a returning foreground session to deliver its next frame.
-        for _ in 0..<10 where hasSession || connecting || closing {
+        for _ in 0..<10 where closing || hasSession || connecting {
             try await Task.sleep(for:.milliseconds(150))
             if readyToStream { return }
         }
         guard !closing else { throw GlideReconnectError.busy }
-        if hasSession || initialized || connecting { await stop() }
+        // Stop already closed the transport. Keep the idle paired client.
+        if hasSession || connecting || discoveryActive { await stop() }
         try Task.checkCancellation()
         do { try await localConnection.connect(displayName:"Skydive") }
         catch { try Task.checkCancellation(); throw GlideReconnectError.tunnel }
@@ -34,8 +35,8 @@ enum GlideReconnectError: Error {
         guard initialized else { throw GlideReconnectError.network }
         startDiscovery()
         let saved = UserDefaults.standard.string(forKey:"glide.lastPhone")
-        for _ in 0..<12 where devices.isEmpty {
-            try await Task.sleep(for:.milliseconds(200))
+        for _ in 0..<60 where devices.isEmpty {
+            try await Task.sleep(for:.milliseconds(40))
         }
         try Task.checkCancellation()
         guard !devices.isEmpty else { throw GlideReconnectError.pairing }
@@ -72,7 +73,8 @@ enum GlideReconnectError: Error {
                 requested = true
             }
             if requested && !connecting && !hasSession { break }
-            try await Task.sleep(for:.milliseconds(200))
+            if requested && readyToStream { continue }
+            try await Task.sleep(for:.milliseconds(40))
         }
         if hasSession, let frame = latestFrame, frame.metadata.orientation != .portrait {
             throw GlideReconnectError.portrait

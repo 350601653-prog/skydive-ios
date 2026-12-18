@@ -16,6 +16,7 @@ struct GlideReport: Codable {
     }
     enum Result: String, Codable {
         case accepted, processed, ended, paused, oldView, frameTimeout, screenChanged, safetyCheck
+        case controlChanged, unreadable
         case inputUnavailable, invalidAction, unsupported, deliveryFailed, contextChanged
     }
     struct Action: Codable {
@@ -28,6 +29,21 @@ struct GlideReport: Codable {
     struct Performance: Codable {
         var rendered = 0, skipped = 0, renderMs = 0
         var batches = 0, frameWaitMs = 0, commandMs = 0, sleepMs = 0
+        var inputFrames: Int?
+        var deliveredFrames: Int?
+        var microphoneSignal: Bool?
+        var inputMuted: Bool?
+        var builtInInput: Bool?
+        var recordingOnlySignal: Bool?
+        var inputStatus: Int32?
+        var audioPackets: Int?
+        var videoPackets: Int?
+        var audioSampleMs: Int?
+        var signalDetected: Bool?
+        var audioRestarts: Int?
+        var tapFrames: Int?
+        var tapDelayMs: Int?
+        var movingFrames: Int?
         var navigationFrames: Int?
         var navigationDelayMs: Int?
         var navigationTimeouts: Int?
@@ -42,6 +58,8 @@ struct GlideReport: Codable {
     var end: End?
     var durationMs = 0, sharingMs = 0, frames = 0, maxFrameAgeMs = 0
     var connectionMs: Int?
+    var phoneSetupMs: Int?
+    var firstSoundMs: Int?
     var frameAgeTotalMs = 0, interruptions = 0, pauses = 0, stalls = 0
     var accepted = 0, declined = 0, omitted = 0
     var actions = [Action]()
@@ -90,15 +108,24 @@ struct GlideReport: Codable {
         return try? JSONDecoder().decode(GlideReport.self,from:data)
     }
     func delete() throws { usageTask?.cancel(); try FileManager.default.removeItem(at:file) }
-    func start(at uptime: Double) {
+    func start(at uptime: Double, tappedAt: Double? = nil) {
         origin = uptime
         report = GlideReport()
         report.performance = .init()
+        report.performance?.movingFrames = 0
+        report.performance?.tapFrames = 0
+        report.performance?.tapDelayMs = 0
+        if let tappedAt { report.phoneSetupMs = max(0,Int((uptime-tappedAt)*1000)) }
         sharingSince = nil
         stalled = false
         save()
     }
     func connected() { report.connectionMs = elapsed }
+    func firstSound() {
+        if report.firstSoundMs == nil, let setup = report.phoneSetupMs {
+            report.firstSoundMs = setup + elapsed
+        }
+    }
     func interruption() { report.interruptions += 1; save() }
     func sharing(_ on: Bool) {
         if on { sharingSince = elapsed }
@@ -114,10 +141,44 @@ struct GlideReport: Codable {
         stalled = unavailable
         if ProcessInfo.processInfo.systemUptime-lastWrite >= 5 { save() }
     }
-    func render(since start: Double, skipped: Bool) {
+    func route(muted: Bool, builtIn: Bool, recordingOnly: Bool, signal: Bool) {
+        if report.performance?.inputMuted != true { report.performance?.inputMuted = muted }
+        report.performance?.builtInInput = builtIn
+        if recordingOnly && report.performance?.recordingOnlySignal != true {
+            report.performance?.recordingOnlySignal = signal
+        }
+    }
+    func input(frames: Int, forwarded: Int, signal: Bool, status: Int32) {
+        let prior = report.performance?.inputFrames ?? 0
+        let sent = report.performance?.deliveredFrames ?? 0
+        report.performance?.inputFrames = max(prior,frames)
+        report.performance?.deliveredFrames = max(sent,forwarded)
+        if report.performance?.microphoneSignal != true { report.performance?.microphoneSignal = signal }
+        if status != 0 { report.performance?.inputStatus = status }
+    }
+    func media(audio: Int, video: Int, seconds: Double?, energy: Double?) {
+        report.performance?.audioPackets = audio
+        report.performance?.videoPackets = video
+        if let seconds, seconds.isFinite && (0...86400).contains(seconds) {
+            report.performance?.audioSampleMs = Int(seconds*1000)
+        }
+        if let energy, energy.isFinite, report.performance?.signalDetected != true {
+            report.performance?.signalDetected = energy > 0
+        }
+    }
+    func restartedAudio() {
+        let count = report.performance?.audioRestarts ?? 0
+        report.performance?.audioRestarts = count + 1
+    }
+    func tapFrame(delay: TimeInterval) {
+        report.performance?.tapFrames? += 1
+        report.performance?.tapDelayMs? += Int(delay*1000)
+    }
+    func render(since start: Double, skipped: Bool, moving: Bool = false) {
+        if moving { report.performance?.movingFrames? += 1 }
         report.performance?.rendered += 1
         report.performance?.renderMs += Int((ProcessInfo.processInfo.systemUptime-start)*1000)
-        if skipped { report.performance?.skipped += 1 }
+        if skipped && !moving { report.performance?.skipped += 1 }
     }
     func navigationFrame(delay:TimeInterval) {
         guard var perf = report.performance else { return }

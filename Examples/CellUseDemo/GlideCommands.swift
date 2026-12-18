@@ -8,6 +8,11 @@ struct GlideCursor {
     var y: Double?
     private(set) var dragStart: CGPoint?
 
+    var isVerticalDrag: Bool {
+        guard let start = dragStart, let x, let y else { return false }
+        return abs(y - start.y) > abs(x - start.x)
+    }
+
     // The listening surface has no remote tap targets. Only a navigation
     // request may leave it. Keep all text and touch input outside the app.
     static func permitsCommand(_ command: [String:Any], outsideApp: Bool) -> Bool {
@@ -55,8 +60,10 @@ struct GlideCursor {
             _ = try decode(command)
             let b = try point(x,y)
             let count = min(12,max(1,Int(ceil(hypot(b.x-a.x,b.y-a.y)*22))))
+            let slowFinish = isVerticalDrag
             return (1...count).map { i in
-                let f = Double(i)/Double(count)
+                let t = Double(i)/Double(count)
+                let f = slowFinish ? t * (2 - t) : t
                 return .touch(x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f,phase:.moved)
             }
         case "computer.release":
@@ -123,7 +130,10 @@ struct GlideCursor {
                 return .swipe(fromX:start,fromY:0.5,toX:1-start,toY:0.5,duration:0.35)
             }
             guard let dy = (command["dy"] ?? command["delta_y"] ?? command["y"]) as? Double, dy != 0 else { throw invalid }
-            let start = dy < 0 ? 0.7 : 0.3
+            // Keep adjacent views overlapping. Small wheel corrections should
+            // move roughly one row, even on a tall screen.
+            let distance = min(0.32, max(0.08, abs(dy) * 0.02))
+            let start = 0.5 + (dy < 0 ? distance : -distance) / 2
             return .swipe(fromX:0.5,fromY:start,toX:0.5,toY:1-start,duration:0.35)
         case "computer.hotkey":
             guard command["name"] as? String == "spotlight" else { throw invalid }
@@ -165,16 +175,27 @@ struct NavigationFeedback {
     private(set) var pending: Date?
     private var publishedAt = -Double.infinity
 
-    mutating func began(at lift: Date) { pending = lift }
+    private(set) var vertical = false
+
+    private(set) var tap = false
+
+    mutating func began(at lift: Date, vertical: Bool = false, tap: Bool = false) {
+        self.tap = tap
+        pending = lift
+        self.vertical = vertical
+    }
 
     func ready(previous: Date, frame: Date) -> Bool {
         guard let pending else { return true }
-        return previous > pending && frame > previous && frame.timeIntervalSince(pending) >= 0.35
+        let minimum = tap ? 0.12 : 0.35
+        return previous > pending && frame > previous && frame.timeIntervalSince(pending) >= minimum
     }
 
     mutating func published(at time: Double) {
         guard pending != nil else { return }
         pending = nil
+        vertical = false
+        tap = false
         publishedAt = time
     }
 

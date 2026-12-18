@@ -90,3 +90,20 @@ private func inputReadyRunner() -> (PhoneActionRunner, PhoneFrame) {
         #expect(command == nil && runner.snapshot.inputs.isEmpty && runner.snapshot.status == .stopped)
     }
 }
+
+@Test @MainActor func controlledVerticalSwipeStopsBeforeLifting() async throws {
+    for vertical in [true, false] {
+        let action = PhoneAction.swipe(fromX: 0.25, fromY: 0.25, toX: vertical ? 0.25 : 0.75,
+                                       toY: vertical ? 0.75 : 0.25, duration: 0.35)
+        var events: [PhoneInputEvent] = []
+        var delays: [Double] = []
+        try await PhoneInputDelivery.deliver(action, settleVertical: true, contextIsValid: { true },
+                                             send: { events.append($0) }, sleep: { delays.append($0) })
+        #expect(events.count == (vertical ? 14 : 13))
+        if vertical {
+            #expect(events.suffix(2).elementsEqual([.touch(x: 0.25, y: 0.75, phase: .moved),
+                                                    .touch(x: 0.25, y: 0.75, phase: .ended)]))
+            #expect(delays.last == 0.12)
+        }
+    }
+}

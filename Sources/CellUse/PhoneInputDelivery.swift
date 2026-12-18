@@ -15,6 +15,7 @@ public enum PhoneInputEvent: Sendable, Equatable {
     public enum Failure: Error { case invalidAction, contextChanged }
     public static func deliver(
         _ action: PhoneAction,
+        settleVertical: Bool = false,
         contextIsValid: @MainActor () -> Bool,
         send: @MainActor (PhoneInputEvent) async throws -> Void,
         sleep: @MainActor (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
@@ -31,14 +32,21 @@ public enum PhoneInputEvent: Sendable, Equatable {
             case let .tap(x, y): try await send(.tap(x: x, y: y))
             case let .swipe(x, y, endX, endY, duration):
                 try await send(.touch(x: x, y: y, phase: .began))
+                let settle = settleVertical && abs(endY - y) > abs(endX - x)
                 let steps = 12
                 for index in 1...steps {
                     try await sleep(duration / Double(steps))
                     try check()
-                    let fraction = Double(index) / Double(steps)
+                    let t = Double(index) / Double(steps)
+                    let fraction = settle ? t * (2 - t) : t
                     try await send(.touch(x: x + (endX - x) * fraction,
                                           y: y + (endY - y) * fraction,
-                                          phase: index == steps ? .ended : .moved))
+                                          phase: index == steps && !settle ? .ended : .moved))
+                }
+                if settle {
+                    try await sleep(0.12)
+                    try check()
+                    try await send(.touch(x: endX, y: endY, phase: .ended))
                 }
             case let .typeText(text):
                 for character in text {

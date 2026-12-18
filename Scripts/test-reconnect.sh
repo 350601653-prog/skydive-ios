@@ -1,5 +1,13 @@
 #!/bin/bash
 set -eu
+# Starting a display stream has coincided with system-wide mic silence.
+# Require explicit screenshots at every app-side client construction site.
+calls=$(grep -h 'NativeSessionClient.deviceHubLive(' Examples/CellUseDemo/*.swift)
+test -n "$calls"
+if echo "$calls" | grep -vF 'NativeSessionClient.deviceHubLive(probeScreenshots: true)'; then
+    echo "Unexpected screen transport" >&2
+    exit 1
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # Compile the production coordinator against a deterministic phone and tunnel.
@@ -41,7 +49,8 @@ struct Frame {
     var devices = [DeviceSummary(id:.init(rawValue:"one"))]
     var opened:String?
     var fail = false
-    func stop() async { hasSession = false; latestFrame = nil }
+    var stops = 0
+    func stop() async { stops += 1; discoveryActive = false; hasSession = false; latestFrame = nil }
     func prepare() async { initialized = true }
     func startDiscovery() { discoveryActive = true }
     func connect(to device:DeviceSummary) {
@@ -84,7 +93,15 @@ struct Frame {
         do { try await model.restorePhone(); fatalError() } catch GlideReconnectError.unavailable {}
         model.devices = []
         do { try await model.restorePhone(); fatalError() } catch GlideReconnectError.pairing {}
-        print("Reconnect tests passed")
+        let idle = ProbeModel()
+        idle.initialized = true
+        idle.discoveryActive = false
+        try await idle.restorePhone()
+        precondition(idle.stops == 0 && idle.readyToStream)
+        await idle.stop()
+        try await idle.restorePhone()
+        precondition(idle.readyToStream && idle.opened == "one")
+        print("Reconnect, cancellation and repeated screenshot sessions passed")
     }
 }
 SWIFT

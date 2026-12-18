@@ -20,7 +20,12 @@ rejected(["type":"computer.click"])
 try check(#"{"type":"computer.move","x":{"absolute":340},"y":750}"#,nil)
 try check(#"{"type":"computer.click","x":{"relative":20}}"#,.tap(x:0.5,y:0.5))
 try check(#"{"type":"computer.text","text":"hello"}"#,.typeText("hello"))
-try check(#"{"type":"computer.scroll","dy":-5}"#,.swipe(fromX:0.5,fromY:0.7,toX:0.5,toY:1.0-0.7,duration:0.35))
+try check(#"{"type":"computer.scroll","dy":-5}"#,.swipe(fromX:0.5,fromY:0.55,toX:0.5,toY:1.0-0.55,duration:0.35))
+for delta in [1.0, 5.0, 100.0, -100.0] {
+    guard case let .swipe(_, start, _, end, _) = try cursor.decode(["type":"computer.scroll","dy":delta]) else { fatalError() }
+    precondition((end > start) == (delta > 0))
+    precondition(abs(abs(end-start) - (abs(delta) == 1 ? 0.08 : abs(delta) == 5 ? 0.10 : 0.32)) < 0.0001)
+}
 rejected(["type":"computer.click","x":900.0,"y":750.0])
 rejected(["type":"computer.text","text":"hello\n"])
 rejected(["type":"computer.confirm"])
@@ -73,7 +78,11 @@ for _ in 0..<2 {
 _ = try held.contact(["type":"computer.drag"])
 let moves = try held.contact(["type":"computer.move","x":540.0,"y":1200.0])!
 precondition(moves.count > 1 && moves.last == .touch(x:0.75,y:0.8,phase:.moved))
+precondition(held.isVerticalDrag)
+guard case let .touch(_, penultimate, _) = moves[moves.count-2] else { fatalError() }
+precondition(penultimate > 0.79 && penultimate < 0.8)
 let drop = try held.contact(["type":"computer.release"])
+precondition(!held.isVerticalDrag)
 precondition(drop == [.touch(x:0.75,y:0.8,phase:.ended)])
 do { _ = try held.contact(["type":"computer.release"]); fatalError() } catch {}
 let raw = #"{"rate_limit":{"primary_window":{"used_percent":30,"limit_window_seconds":18000,"reset_at":12345}}}"#
@@ -103,6 +112,15 @@ precondition(!feedback.accepts(arrival:3.9,kind:"computer.click"))
 precondition(feedback.accepts(arrival:4.1,kind:"computer.drag"))
 feedback.began(at:lift+2)
 precondition(!feedback.accepts(arrival:6,kind:"computer.hotkey"))
+feedback.began(at:lift+3,tap:true)
+precondition(!feedback.ready(previous:lift+2.99,frame:lift+3.2))
+precondition(!feedback.ready(previous:lift+3.01,frame:lift+3.09))
+precondition(feedback.ready(previous:lift+3.01,frame:lift+3.15))
+precondition(!feedback.accepts(arrival:8,kind:"computer.click"))
+feedback.published(at:8.1)
+precondition(!feedback.accepts(arrival:8,kind:"computer.click"))
+precondition(feedback.accepts(arrival:8.2,kind:"computer.click"))
+print("Post-tap frame and stale click rejection passed")
 print("In-flight capture, page settling, queued gesture and fresh navigation checks passed")
 print("Touch delivery and account window checks passed")
 print("Command, handoff and listening screen checks passed")

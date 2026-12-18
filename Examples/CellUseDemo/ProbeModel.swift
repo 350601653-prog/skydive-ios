@@ -326,6 +326,8 @@ final class ProbeModel {
             diagnosticsRecorder = diagnostics.recorder
             let routeRecorder = RouteDiagnostics(mode: route.mode)
             routeDiagnostics = routeRecorder
+            // Use only the screenshot service. Starting the display stream
+            // coincided with loss of microphone input across apps on iOS.
             let native = RoutedNativeClient.wrap(try NativeSessionClient.deviceHubLive(probeScreenshots: true),
                 route: route, diagnostics: routeRecorder)
             let configuration = try DeviceHubTransportConfiguration(
@@ -544,6 +546,9 @@ final class ProbeModel {
                         self.latestFrame = frame
                         self.liveFrameSignal?.yield(())
                         self.receivedFrameCount += 1
+                        // Voice sessions consume the latest image directly. Skip
+                        // development-only sample collection and target probes.
+                        if self.liveFrameSignal != nil { continue }
                         if self.backgrounded, !self.evidence.ended,
                            let startedAt = self.backgroundStartedAt {
                             let delay = ProcessInfo.processInfo.systemUptime - startedAt
