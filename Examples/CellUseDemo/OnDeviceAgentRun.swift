@@ -31,6 +31,12 @@ final class OnDeviceAgentRun {
     init(runID: UUID, session: DeviceSession, agent: any PhoneAgent, providerName: String,
          extended: Bool = false, demo: String = "calculator", onEnded: @escaping () -> Void) {
         var configuration = PhoneActionRunner.Configuration()
+        if demo == "Glide" {
+            configuration.initialDelay = 4
+            configuration.decisionTimeout = 10
+            configuration.maximumDecisionFrameAge = 10
+            configuration.maximumDecisions = 4
+        }
         if extended { configuration.initialDelay = 60; configuration.runTimeout = 95 }
         self.demo = demo
         runtime = CellUseRuntime(runID: runID, session: session, agent: agent, configuration: configuration)

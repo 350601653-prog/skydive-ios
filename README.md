@@ -1,153 +1,114 @@
-# cell-use
+<div align="center">
+  <img src="Docs/Brand/skydive.webp" width="100%" alt="Skydive for iOS — Control your iPhone by voice">
+  <br><br>
+  <strong>iOS 27</strong> &nbsp; · &nbsp; Swift 6 &nbsp; · &nbsp; SwiftUI &nbsp; · &nbsp; Metal &nbsp; · &nbsp; WebRTC
+  <br><br>
+  <a href="#first-session">First session</a> &nbsp; · &nbsp;
+  <a href="#build-for-iphone">Build for iPhone</a> &nbsp; · &nbsp;
+  <a href="#privacy-and-control">Privacy</a> &nbsp; · &nbsp;
+  <a href="#inside-the-app">Inside the app</a>
+</div>
 
-**On-device iPhone automation for AI agents.**
+<br>
 
-cell-use is an open-source Swift SDK for building agents that control iOS apps
-from the iPhone itself. Capture screenshots, tap, swipe and type through a common
-API. Connect your own model to decide what happens next.
+> **“Open Spotify and go to Your Library.”**<br>
+> **“Keep the music playing and open Calculator.”**
 
-[Documentation](Docs/README.md) · [Swift API](Docs/api.md) · [Embed in your app](Docs/embedded-tunnel.md) · [Releases](https://github.com/Raynan00/cell-use/releases)
+Skydive lets you talk to your iPhone across apps. It shares the screen and microphone with OpenAI, then translates the assistant’s commands into taps, swipes, typing, and Home presses. Once you’ve installed and paired the app, you can unplug the Mac.
 
-## iPhone control from your app
+**Unofficial personal project · v0.16.0 · Build 39**<br>
+This client uses an experimental ChatGPT connection. You need an account with Skydive access. Service changes can break sign-in or live sessions.
 
-The phone runs the screenshot and input loop. Each step gives your agent a fresh
-screenshot; the agent returns an action, and cell-use delivers it to the active
-app. Use it to build mobile assistants, prototype iOS workflows or add phone
-control to an existing Swift agent.
+## First session
 
-- **Screen capture:** PNG screenshots for your agent's vision model.
-- **Phone actions:** tap, swipe, type text, wait and finish.
-- **Multi-step execution:** run actions in order, with screenshots between steps.
-- **Model integration:** implement `PhoneAgent` with your own decision logic.
-- **Embedded connection:** bundle the local tunnel inside your app so users do
-  not need a separate LocalDevVPN installation.
+| | On your iPhone |
+|:--:|:--|
+| **01** | **Connect ChatGPT.** Approve sign-in on OpenAI’s page. The app saves your session in the iPhone Keychain. |
+| **02** | **Set up phone control.** Keep Wi-Fi on and your phone upright. Allow Local Network access and the local VPN. If prompted, follow the pairing instructions below. |
+| **03** | **Start session.** Confirm sharing and allow the microphone. Wait for **Listening**, then say *“Open Calculator and tap seven.”* |
+| **04** | **Check the result.** Tap the Live Activity to return to Skydive. Choose **Pause** to take a break or **Stop session** to finish. |
 
-The native runtime uses Developer Mode, pairing, prepared developer services and
-a local tunnel. Follow [iPhone setup](Docs/setup.md) for the demo or
-[app integration](Docs/runtime-integration.md) for your own host.
+<details>
+<summary><strong>Pair this iPhone for the first time</strong></summary>
 
-## Swift packages
+In **Settings → Phone control**, tap **Start pairing**. Wait for six digits to appear before leaving Skydive. Open the iPhone’s **Settings → Privacy & Security → Developer Mode**, select **Skydive**, and enter the code. Keep it private.
 
-| Component | Purpose | Installation |
-| --- | --- | --- |
-| **CellUse** | Agent API, actions and execution loop | Swift Package Manager |
-| **CellUseRuntime** | iPhone screenshot and input adapter | Clone and build with native dependencies |
-| **CellUseTunnel** | Embedded local connection for your own app | SwiftPM product + packet-tunnel extension target |
-| **cell-use demo** | Reference app for pairing, background tasks and device experiments | Sign the release IPA, or build with Xcode |
+Return to Skydive and tap **Done** when the screen and touch checks finish. Future sessions reuse the saved pairing.
 
-Use the portable SDK to implement your agent, and the native runtime to connect
-it to an iPhone. The reference app supplies the session and background-task setup.
+</details>
 
-Building your own app? [Embed the tunnel](Docs/embedded-tunnel.md) to ship the
-connection inside your app, with no separate LocalDevVPN installation. The
-publishing developer signs the app and extension; users need no paid developer
-account. See the host example for app/extension packaging and signing.
+<details>
+<summary><strong>Using Tailscale or another VPN?</strong></summary>
 
-## Install with Swift Package Manager
+Skydive’s [embedded tunnel](Docs/embedded-tunnel.md) routes phone-control traffic back to the iPhone. Activating it can disconnect another VPN, including Tailscale. Stopping voice control leaves the tunnel available for the next session.
 
-Add `https://github.com/Raynan00/cell-use` in Xcode's package dependencies, selecting
-the exact version `0.1.0-alpha.2` and the **CellUse** product. Or use SwiftPM:
+To turn it off, open **Settings → Phone control → … → Disconnect** in Skydive. Reconnect your usual VPN if needed.
 
-```swift
-dependencies: [
-    .package(url: "https://github.com/Raynan00/cell-use.git", exact: "0.1.0-alpha.2")
-]
-// In your target's dependencies:
-// .product(name: "CellUse", package: "cell-use")
-```
+</details>
 
-Implement `PhoneAgent` to choose actions:
+## Build for iPhone
 
-```swift
-import CellUse
+Use a **physical iPhone running iOS 27** with Developer Mode enabled. On the Mac, select Xcode 27, prepare the phone in Xcode, and use an Apple development team that supports the Network Extensions capability.
 
-struct MyAgent: PhoneAgent {
-    let choose: @Sendable (PhoneObservation) async throws -> PhoneAction
-
-    func nextAction(for observation: PhoneObservation) async throws -> PhoneDecision {
-        let action = try await choose(observation)
-        return PhoneDecision(observation: observation, action: action)
-    }
-}
-```
-
-Pass `observation.screenshotPNG` to your model and return an action. The runner
-handles action order, screenshot timing, cancellation and command results.
-
-Actions: **tap · swipe · typeText · wait · finish**.
-
-Read the [API](Docs/api.md), [native integration](Docs/runtime-integration.md)
-and [iPhone setup](Docs/setup.md).
-
-## Try the iPhone demo
-
-1. Follow [setup](Docs/setup.md) to prepare developer services, sign the app,
-   enable Developer Mode, start LocalDevVPN and pair the phone.
-2. Use **Connect** and **Arm swipe test** with Settings, or **Arm text test**
-   with an empty Notes draft. Switch to the target app and leave it untouched.
-3. Return to cell-use and inspect the final image and run report.
-
-The included scripted clients make it easy to try the action loop before
-connecting your own model. The [demo guide](Docs/demo.md) also covers ordered
-Calculator taps (`0 → 7 → 77`) and background inputs after 60 seconds.
-
-The full-control demo IPA is available in
-[0.1.0-alpha.1](https://github.com/Raynan00/cell-use/releases/tag/0.1.0-alpha.1).
-The SDK and embedded tunnel templates are available in
-[0.1.0-alpha.2](https://github.com/Raynan00/cell-use/releases/tag/0.1.0-alpha.2).
-
-## Common questions
-
-**Does cell-use need a computer while an agent runs?**
-The native control loop runs on the iPhone. Initial signing and developer-service
-preparation are described in the [setup guide](Docs/setup.md).
-
-**Can I use an on-device model or a cloud model?**
-Yes. Implement `PhoneAgent` with either. Your provider determines where inference
-runs and whether screenshots leave the phone.
-
-**Is cell-use an app or a library?**
-It is a developer library with an iPhone runtime, an optional embedded tunnel and
-example apps. You build and distribute your own app around it.
-
-**Which iOS version does it target?**
-The current native phone-control runtime requires iOS 27. The agent API and
-embedded tunnel are separate components with an iOS 17 deployment minimum:
-
-| Component | iOS minimum | What it provides |
-| --- | --- | --- |
-| `CellUse` | 17 | Agent interface, actions and execution loop |
-| `CellUseTunnel` | 17 | Local network route for the native connection |
-| `CellUseRuntime` and full-control demo | 27 | Screenshots and input through the pinned DeviceHub transport |
-
-For an app using the supplied phone-control runtime, use iOS 27 as the minimum.
-The iOS 17 package declarations alone do not provide cross-app control on iOS 17.
-See [version requirements](Docs/faq.md#why-does-the-native-runtime-require-ios-27)
-and [initial setup versus running an agent](Docs/setup.md#requirements).
-
-Read the [FAQ](Docs/faq.md) for integration, signing and model setup.
-
-## Build and contribute
+Install Git, Python 3, XcodeGen, ripgrep and Rust via rustup. Ensure both `cargo` and `rustup` are on your path.
 
 ```sh
-git clone https://github.com/Raynan00/cell-use.git
-cd cell-use
-swift test                         # portable SDK; Swift 6+
-swift test --package-path Runtime  # core on Linux; native tests after bootstrap on Mac
+git clone https://github.com/JuanQuenga/skydive-ios.git
+cd skydive-ios
+cp Config/Local.xcconfig.example Config/Local.xcconfig
 ```
 
-For the iPhone app, use macOS with Xcode 27, Python 3, Rust/rustup, XcodeGen and
-ripgrep, then run `bash Scripts/build-macos.sh`. The script prepares pinned native
-dependencies, builds the unsigned app and runs the SDK and native integration
-suites. Windows users can sign a release IPA.
+Set your unique bundle ID and team ID in the ignored local configuration.
 
-See [contributing](CONTRIBUTING.md) and [release procedure](Docs/releasing.md).
+```xcconfig
+PROBE_BUNDLE_ID = com.example.skydive
+PROBE_TEAM = YOUR_TEAM_ID
+```
 
-## License and credits
+```sh
+bash Scripts/build-macos.sh
+open CellUseDemo.xcodeproj
+```
 
-Created by [Raynan Wuyep](https://github.com/Raynan00). Original cell-use code is
-licensed under [Apache-2.0](LICENSE).
+The [build script](Scripts/build-macos.sh) fetches the pinned dependencies, builds the Rust bridge, generates the Xcode project, compiles an unsigned device build, and runs the Swift package tests. Select the **CellUseDemo** scheme and your iPhone in Xcode. Choose **Product → Run** to sign and install **Skydive**.
 
-The native transport uses [DeviceHub iOS](https://github.com/JaviSoto/device-hub-ios)
-and its patched [idevice](https://github.com/jkcoxson/idevice) dependency under
-MIT licenses. See [third-party notices](THIRD_PARTY_NOTICES.md).
+## Privacy and control
+
+> [!IMPORTANT]
+> **Start session** shares your microphone and entire screen, including visible notifications. After the first confirmation, sharing starts with one tap. Returning to the app keeps sharing active until you pause or stop.
+
+- **Your controls** · Use **Settings → Ask before sharing next time** to restore the confirmation. Sign out in Settings to remove the saved ChatGPT session.
+- **Your data** · The local report records timings, command categories and outcomes. It excludes screenshots, audio, transcripts, typed text and coordinates. A new session replaces the report.
+- **Your usage** · **Settings → Usage & last run** shows available account limits and estimates the change during a session. Rounding, delayed updates and other activity can affect the estimate.
+- **Your safety** · A delivered tap can still hit the wrong target. Supervise actions, silence sensitive notifications and pause before opening private screens. Avoid purchases, passwords and destructive actions.
+
+## Inside the app
+
+| Layer | What it does |
+|---|---|
+| [SwiftUI](Examples/CellUseDemo/GlideHome.swift) · [Metal](Examples/CellUseDemo/SkydiveGlass.swift) | Renders the glass mark and manages session controls. The animation respects Reduce Motion. |
+| [WebRTC](Examples/CellUseDemo/GlideLive.swift) | Carries microphone audio, screen frames, commands and acknowledgments directly between the phone and Skydive. |
+| [Frame processing](Examples/CellUseDemo/SkydiveRenderer.swift) | Resizes screen images off the main thread and skips identical frames when the screen is idle. |
+| [Touch delivery](Examples/CellUseDemo/GlideCommands.swift) | Maintains contact through a drag and rejects queued input from an earlier screen after navigation. |
+| [Live Activity](Examples/SkydiveActivity/SkydiveWidget.swift) | Shows session status on the Lock Screen and Dynamic Island. |
+| [Local diagnostics](Examples/CellUseDemo/GlideDiagnostics.swift) | Records the last run and separates screen processing time from command execution. |
+
+<details>
+<summary><strong>Run the app checks on macOS</strong></summary>
+
+```sh
+set -e
+for check in live reconnect login diagnostics renderer glass; do
+  bash "Scripts/test-${check}.sh"
+done
+```
+
+The glass test needs a Metal-capable Mac. These checks cover local behavior. Voice recognition, account access and accurate placement on the Home Screen still require a physical-device test.
+
+</details>
+
+## Credits
+
+Built on [cell-use](https://github.com/Raynan00/cell-use/tree/61871a1df2ffe9850c13b599318b6c4e4292daee), [DeviceHub](https://github.com/JaviSoto/device-hub-ios), [idevice](https://github.com/jkcoxson/idevice) and [WebRTC](https://github.com/stasel/WebRTC). The live connection follows [Freefall’s protocol notes](https://github.com/colonelpanic8/freefall/blob/main/docs/protocol.md).
+
+The Skydive artwork comes from the ChatGPT Mac app. This project is independent of OpenAI. See [LICENSE](LICENSE), [NOTICE](NOTICE) and [third-party notices](THIRD_PARTY_NOTICES.md) for attribution.

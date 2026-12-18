@@ -114,7 +114,7 @@ public final class CellUseRuntime {
 
     public func updateInputReadiness(_ ready: Bool) { currentInputReady = ready }
 
-    private static func nativeCommand(_ event: PhoneInputEvent, width: Int, height: Int) -> DeviceCommand {
+    public static func nativeCommand(_ event: PhoneInputEvent, width: Int, height: Int) -> DeviceCommand {
         func point(_ x: Double, _ y: Double) -> TargetPixelPoint {
             TargetPixelPoint(x: x * Double(width), y: y * Double(height))
         }

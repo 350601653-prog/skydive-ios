@@ -9,6 +9,9 @@ settings:
     IPHONEOS_DEPLOYMENT_TARGET: "27.0"
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
 packages:
+  WebRTC:
+    url: https://github.com/stasel/WebRTC.git
+    exactVersion: 159.0.0
   CellUse:
     path: .
   CellUseNative:
@@ -68,11 +71,50 @@ targets:
         PRODUCT_MODULE_NAME: DeviceHubLive
         SKIP_INSTALL: YES
         SWIFT_INSTALL_OBJC_HEADER: NO
+  GlideTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Templates/EmbeddedTunnel/PacketTunnelProvider.swift
+    configFiles:
+      Debug: Config/Project.xcconfig
+      Release: Config/Project.xcconfig
+    dependencies:
+      - package: CellUse
+        product: CellUseTunnel
+    settings:
+      base:
+        INFOPLIST_FILE: Templates/EmbeddedTunnel/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Templates/EmbeddedTunnel/Tunnel.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: $(PROBE_BUNDLE_ID).tunnel
+        DEVELOPMENT_TEAM: $(PROBE_TEAM)
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+  SkydiveActivity:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Examples/SkydiveActivity
+      - path: Examples/SharedBrand
+    configFiles:
+      Debug: Config/Project.xcconfig
+      Release: Config/Project.xcconfig
+    settings:
+      base:
+        INFOPLIST_FILE: Config/Activity.plist
+        PRODUCT_BUNDLE_IDENTIFIER: $(PROBE_BUNDLE_ID).activity
+        DEVELOPMENT_TEAM: $(PROBE_TEAM)
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
   CellUseDemo:
     type: application
     platform: iOS
     sources:
       - path: Examples/CellUseDemo
+      - path: Examples/SharedBrand
       - path: Runtime/Sources/PhoneProbeRouting
       - path: THIRD_PARTY_NOTICES.md
         buildPhase: resources
@@ -100,6 +142,13 @@ targets:
       - package: CellUseNative
         product: CellUseRuntime
       - package: CellUse
+      - package: CellUse
+        product: CellUseTunnel
+      - target: SkydiveActivity
+        embed: true
+      - target: GlideTunnel
+        embed: true
+      - package: WebRTC
       - package: DeviceHubKit
         product: DeviceHubMedia
       - package: DeviceHubKit
@@ -114,6 +163,8 @@ targets:
         product: DeviceHubTransport
     settings:
       base:
+        CODE_SIGN_ENTITLEMENTS: Templates/EmbeddedTunnel/Host.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_FILE: Config/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: $(PROBE_BUNDLE_ID)
         DEVELOPMENT_TEAM: $(PROBE_TEAM)

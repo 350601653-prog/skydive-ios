@@ -1,3 +1,4 @@
+import CellUseTunnel
 import DeviceHubClient
 import DeviceHubCore
 import DeviceHubDiagnostics
@@ -15,6 +16,14 @@ import Vision
 
 @MainActor @Observable
 final class ProbeModel {
+    @ObservationIgnored let localConnection = CellUseTunnelController(
+        providerBundleIdentifier: (Bundle.main.bundleIdentifier ?? "com.example.skydive") + ".tunnel")
+    private(set) var advertising = false
+    private(set) var pairedNow = false
+    private(set) var justPairedDevice: DeviceSummary?
+    var phoneReady: Bool {
+        canArmControlDemo && latestFrame?.metadata.orientation == .portrait && latestFrame != nil
+    }
     private(set) var evidence = ProbeEvidence()
     private(set) var devices: [DeviceSummary] = []
     private(set) var message = "Preparing the native runtime…"
@@ -27,6 +36,8 @@ final class ProbeModel {
     private(set) var inputReady = false
     private(set) var initialized = false
     private(set) var backgrounded = false
+    @ObservationIgnored private(set) var previousFrameTime = Date.distantPast
+    @ObservationIgnored var liveFrameSignal: AsyncStream<Void>.Continuation?
     private(set) var latestFrame: RemoteDisplayFrame?
     private(set) var receivedFrameCount = 0
     private(set) var lastSelfTapBlocker: String?
@@ -142,6 +153,24 @@ final class ProbeModel {
         !extendedRun && agentRun == nil && hasSession && inputReady && !backgrounded && !evidence.ended &&
         !selectedGate.attempted && !selectedGate.armed && sequenceGate.stage == .idle
     }
+    var glideStatus = ""
+    func armGlide(goal: String, key: String?) {
+        guard canArmControlDemo, let session else { return }
+        let agent: any PhoneAgent
+        if let key {
+            agent = GlideAgent(key: key, goal: goal) { [weak self] message in
+                await self?.setGlideStatus(message)
+            }
+        } else if let name = LabelAgent.label(goal) {
+            agent = LabelAgent(target: name)
+        } else if let action = GlideCommand.local(goal) {
+            agent = ScriptedPhoneAgent(actions: [action, .finish])
+        } else { return }
+        armRuntime(session: session, agent: agent, provider: key == nil ? "Local" : "OpenAI", demo: "Glide")
+        message = "Switch to your target app now. Return to Skydive to cancel."
+        glideStatus = ""
+    }
+    private func setGlideStatus(_ text: String) { glideStatus = text }
     func armControlDemo(_ demo: String) {
         guard canArmControlDemo, let session, ["swipe", "text"].contains(demo) else { return }
         let action: PhoneAction = demo == "swipe"
@@ -231,7 +260,7 @@ final class ProbeModel {
     @ObservationIgnored private var routeDiagnostics: RouteDiagnostics?
     @ObservationIgnored private let availability = AvailabilityObserver<[DeviceSummary]>()
     @ObservationIgnored private var discoveryStoppedByUser = false
-    @ObservationIgnored private var session: DeviceSession?
+    @ObservationIgnored private(set) var session: DeviceSession?
     @ObservationIgnored private var nativeGeneration: SessionGeneration?
     @ObservationIgnored private var runStartedAt = ProcessInfo.processInfo.systemUptime
     @ObservationIgnored private var backgroundStartedAt: Double?
@@ -283,9 +312,8 @@ final class ProbeModel {
 
     func prepare() async {
         guard !initialized else { return }
-        if let saved = UserDefaults.standard.string(forKey: "probe.routeMode"),
-           let mode = ConnectionRoute.Mode(rawValue: saved) { routeMode = mode }
-        vpnPeer = UserDefaults.standard.string(forKey: "probe.vpnPeer") ?? "10.7.0.1"
+        routeMode = .localVPN
+        vpnPeer = TunnelConfiguration.standard.deviceAddress
         await configureClient()
     }
 
@@ -301,7 +329,7 @@ final class ProbeModel {
             let native = RoutedNativeClient.wrap(try NativeSessionClient.deviceHubLive(probeScreenshots: true),
                 route: route, diagnostics: routeRecorder)
             let configuration = try DeviceHubTransportConfiguration(
-                controllerDisplayName: "cell-use", controllerModel: "Mac17,7",
+                controllerDisplayName: "Skydive", controllerModel: "Mac17,7",
                 remoteTargetPolicy: .authenticatedDevices)
             let persistence = PairingPersistenceClient.live(
                 descriptor: .pairingVault(service: "\(Bundle.main.bundleIdentifier ?? "PhoneProbe").pairing"))
@@ -362,9 +390,12 @@ final class ProbeModel {
         guard canStart, let client else { return }
         startDiscovery()
         newRun()
+        pairedNow = false
+        justPairedDevice = nil
+        advertising = false
         pairing = true
         evidence.stage(.pairing, generation: evidence.generation)
-        message = "Open this iPhone’s Settings → Privacy & Security → Developer Mode and select cell-use."
+        message = "Open this iPhone’s Settings → Privacy & Security → Developer Mode and select Skydive."
         let generation = evidence.generation
         pairingTask = Task { [weak self] in
             guard let self else { return }
@@ -377,24 +408,28 @@ final class ProbeModel {
                 }
             }
             do {
-                // The code is needed while Settings is foregrounded on this very
-                // phone. A local banner is ephemeral; it is never in our report.
-                notificationsAvailable = (try? await UNUserNotificationCenter.current()
-                    .requestAuthorization(options: [.alert])) ?? false
+                let settings = await UNUserNotificationCenter.current().notificationSettings()
+                notificationsAvailable = settings.authorizationStatus == .authorized
                 guard !Task.isCancelled else { return }
                 for try await event in client.pair(PairingRequest()) {
                     guard !Task.isCancelled, evidence.generation == generation else { return }
                     switch event {
                     case .advertising:
+                        advertising = true
                         message = "Pairing is discoverable. Open Developer Mode in Settings on this iPhone."
                     case .waitingForCodeEntry(let code):
+                        // First event displays the fresh code before leaving the app.
+                        // The second is the same challenge when Settings connects.
+                        let repeated = pairingCode == code.displayValue
                         pairingCode = code.displayValue
-                        await showPairingNotification(code.displayValue)
+                        if repeated && backgrounded { await showPairingNotification(code.displayValue) }
                     case .saving:
                         pairingCode = nil
                         message = "Saving the pairing in this app’s Keychain…"
                         clearPairingNotification()
                     case .paired(let device):
+                        pairedNow = true
+                        justPairedDevice = device
                         // Keep current discovery results: pairedDevices() only
                         // returns saved records with unavailable reachability.
                         if !devices.contains(where: { $0.id == device.id }) {
@@ -505,7 +540,9 @@ final class ProbeModel {
                         guard !Task.isCancelled, let self,
                               self.evidence.generation == generation,
                               frame.metadata.generation.rawValue == opened.id.rawValue else { return }
+                        self.previousFrameTime = self.latestFrame?.metadata.receivedAt ?? .distantPast
                         self.latestFrame = frame
+                        self.liveFrameSignal?.yield(())
                         self.receivedFrameCount += 1
                         if self.backgrounded, !self.evidence.ended,
                            let startedAt = self.backgroundStartedAt {
@@ -664,7 +701,7 @@ final class ProbeModel {
         message = "Target activation observed after the submitted tap. Same-app probe passed; cross-app control is still untested."
     }
 
-    func sceneChanged(isBackground: Bool) {
+    func sceneChanged(isBackground: Bool, streamingAudio: Bool = false) {
         let returnedFromBackground = backgrounded && !isBackground
         if backgrounded != isBackground {
             backgrounded = isBackground
@@ -675,7 +712,7 @@ final class ProbeModel {
         if isBackground, hasSession || pairing || connecting {
             if let started = backgroundStartedAt { agentRun?.beginBackground(at: started) }
             evidence.stage(.background, generation: evidence.generation)
-            if !extendedRun || !continuedWork.running { beginBackgroundLease() }
+            if !streamingAudio && (!extendedRun || !continuedWork.running) { beginBackgroundLease() }
         } else if !isBackground {
             if returnedFromBackground { agentRun?.cancel("returnedToForeground") }
             if returnedFromBackground { stopSequence("returnedToForegroundBeforeCompletion") }
@@ -718,7 +755,6 @@ final class ProbeModel {
             let build = "20"
             let runtime = "device-hub-ios@1fcdfb0a6799b62f05625d0cbb359bec57256b94+probe-png-input-v2"
             let observationMode = "pngWithTapInput"
-            let screenshotWindowSeconds = 120
             let extendedRun: Bool
             let continuedWork: ContinuedWork.Snapshot
             let calculator: CalculatorEvidence
@@ -916,7 +952,7 @@ final class ProbeModel {
     private func showPairingNotification(_ code: String) async {
         guard notificationsAvailable else { return }
         let content = UNMutableNotificationContent()
-        content.title = "cell-use pairing code"
+        content.title = "Skydive pairing code"
         content.body = code
         let request = UNNotificationRequest(identifier: "phone-probe-pairing", content: content, trigger: nil)
         try? await UNUserNotificationCenter.current().add(request)

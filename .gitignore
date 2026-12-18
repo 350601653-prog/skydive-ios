@@ -14,3 +14,13 @@ Config/Local.xcconfig
 *.p12
 *.p8
 __pycache__/
+.DS_Store
+*.log
+*.xcuserstate
+xcuserdata/
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+last-run.json
