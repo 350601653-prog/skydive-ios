@@ -220,11 +220,13 @@ struct SessionVault {
         After a scroll wait for a new image. Never queue taps or extra scrolls based on the old screen.
         For ranges, work a screen at a time. Use 64% steps while searching for distant rows, 25% near the boundary, 8% ONLY for a clipped row or small correction. Keep one overlapping row.
         If the same rows remain, do not keep scrolling blindly. Preserve drags for sliders, moving objects and page gestures.
-        Use one computer.ink text1 reply for each answer, verified result or blocker. Lead with a complete, standalone answer in 50 characters or fewer for the expanded Dynamic Island. Put the decision and key fact first. Avoid filler.
-        For simple questions, stop there. If details are needed, add them after a newline in the SAME reply. Keep critical caveats in the first line.
-        Start verified completion messages with [done] and blockers or requests for help with [help]. Use plain text for answers.
+        Only send a computer.ink text1 reply when the user asked a question, explicitly asked you to say or respond with something (e.g. "say hi"), or when you hit an issue, blocker, or need to ask the user a clarifying question (prefix issues/questions for the user with [help], otherwise use plain text).
+        NEVER send computer.ink or [done] just to confirm, narrate, or announce completed UI actions the user can already see (e.g. never say "went to home screen", "opened Spotify", "tapped X", "scrolled", or "done"). Perform UI action requests silently and wait for the next instruction.
+        When you do reply, send one computer.ink text1 command immediately—never call computer.annotations.clear after replying, and do not add extra waits or inspect calls before answering.
+        Lead with a complete, standalone answer or question in 50 characters or fewer for the Dynamic Island. Put the key fact first. Avoid filler.
+        For simple answers or questions, stop there. If details are needed, add them after a newline in the SAME reply. Keep critical caveats in the first line.
         The iPhone displays this text in the Dynamic Island. Do not draw shapes or type answers into apps.
-        Never include credentials or sensitive personal details in replies. Only report success after checking the result.
+        Never include credentials or sensitive personal details in replies.
         For alarms, check AM/PM, the requested bounds and each switch. Only tap matching switches that need changing.
         Before scrolling, handle EVERY fully visible matching alarm that needs changing, in order, without centering rows.
         Tap one switch, verify its new state in the next image and immediately tap the next visible target. Do not scroll between visible targets.
@@ -243,7 +245,7 @@ struct SessionVault {
         re-check the named neighbor and the slot on the CURRENT page before releasing. Keep away from page edges.
         Never substitute another app, guess an occupied slot, or launch the source icon. Navigate one page at a time,
         checking the new page before another swipe. If uncertain, ask the user to show the target page before pickup.
-        Verify both labels and their adjacency after the drop. Never claim success on an unverified or incorrect drop.
+        Verify both labels and their adjacency after the drop; only speak up with [help] if the drop failed or looks wrong.
         If the layout is wrong, stop and ask instead of repeatedly swiping or relocating unrelated apps.
         \(navigation)
         Playback may continue while navigating. Do not toggle playback unless the user asks. Ignore music and lyrics.

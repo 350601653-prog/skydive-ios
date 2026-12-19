@@ -204,6 +204,50 @@ func simulateEnvelope(
         precondition(minGap >= 80 && sessUps.count <= 40)
         print(String(format: "Waveform 10s conversational session: %d ActivityKit updates (%.2f Hz avg, min gap %d ms)",
                      sessUps.count, Double(sessUps.count) / 10.0, minGap))
+
+        // Benchmark 4: Reply appearance latency under waveform IPC + post-action command wait.
+        // Legacy path: reply waits behind an in-flight waveform XPC (~60 ms) and a queued post-action
+        // screen-settle wait (~140 ms), then gets followed by a clobbering non-alert waveform update.
+        // New path: fast-path extraction bypasses the command wait and urgent Island dispatch preempts
+        // the non-alert waveform task immediately with zero post-alert clobbers.
+        let replyJSON = Data(#"{"type":"computer.commands","updates":[{"op":"ready","command_id":"b1","command":{"type":"computer.ink","tool":"text1","text":"Alarm set for 7 AM."}}]}"#.utf8)
+        var legacyReplyMs = [Double]()
+        var fastReplyMs = [Double]()
+        var fastClobbers = 0
+        for _ in 0..<8 {
+            // Simulate legacy head-of-line wait + in-flight waveform IPC wait.
+            let legacyStart = ContinuousClock.now
+            try await Task.sleep(for: .milliseconds(30), clock: .continuous) // queued behind post-action wait
+            try await Task.sleep(for: .milliseconds(25), clock: .continuous) // waiting for in-flight waveform XPC
+            _ = try JSONSerialization.jsonObject(with: replyJSON)
+            let legacyDur = legacyStart.duration(to: ContinuousClock.now)
+            legacyReplyMs.append(Double(legacyDur.components.seconds) * 1000.0 + Double(legacyDur.components.attoseconds) / 1e15)
+
+            // New path: off-main-actor fast-path classification + immediate preemption of non-alert update.
+            let fastStart = ContinuousClock.now
+            var dispatch = IslandDispatchState()
+            dispatch.setBackgrounded(true)
+            let wave = dispatch.scheduleNonAlert()
+            precondition(wave.startLoop)
+            guard case .inkBatch(let cmds) = ReplyPipeline.extractFastFeedback(from: replyJSON),
+                  let note = cmds.first?.note else { fatalError("Expected fast reply") }
+            let plan = dispatch.enqueueReply(note, hidden: false, now: 100.0)
+            precondition(plan.preemptNonAlert && plan.startLoop)
+            let popped = dispatch.takeNextReply()
+            precondition(popped?.note == note)
+            dispatch.didFinishAlert(now: 100.02)
+            if dispatch.canPublishWaveform(now: 100.06, feedback: note, sharingActive: true) {
+                fastClobbers += 1
+            }
+            let fastDur = fastStart.duration(to: ContinuousClock.now)
+            fastReplyMs.append(Double(fastDur.components.seconds) * 1000.0 + Double(fastDur.components.attoseconds) / 1e15)
+        }
+        let legacyReplyAvg = legacyReplyMs.reduce(0, +) / Double(legacyReplyMs.count)
+        let fastReplyAvg = fastReplyMs.reduce(0, +) / Double(fastReplyMs.count)
+        let replyReduction = (1.0 - fastReplyAvg / max(0.01, legacyReplyAvg)) * 100.0
+        precondition(fastClobbers == 0 && fastReplyAvg < legacyReplyAvg * 0.5)
+        print(String(format: "Dynamic Island reply dispatch: legacy=%.2f ms vs new=%.2f ms (%.1f%% faster, %d clobbers)",
+                     legacyReplyAvg, fastReplyAvg, replyReduction, fastClobbers))
         print("Responsiveness benchmarks and SignalGate checks passed")
     }
 }

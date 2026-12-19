@@ -8,6 +8,10 @@ struct SkydiveAttributes: ActivityAttributes {
         var issue: ControlIssue?
         var title: String { issue?.title ?? phase.title }
         var sharingActive: Bool { phase.sharingActive }
+        var feedbackNote: SessionNote? {
+            if case .feedback(let note) = phase { return note }
+            return nil
+        }
     }
 
     enum Phase: Codable, Hashable {

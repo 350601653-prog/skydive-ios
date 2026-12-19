@@ -1,5 +1,6 @@
 import AVFoundation
 import UIKit
+import UserNotifications
 import CellUse
 import CellUseRuntime
 import DeviceHubClient
@@ -13,20 +14,44 @@ private struct IncomingEvent: Sendable {
     let arrival: Double
 }
 
+private struct IncomingFeedback: Sendable {
+    let feedback: FastFeedback
+    let arrival: Double
+}
+
 private final class Events: NSObject, RTCDataChannelDelegate {
     let stream: AsyncStream<IncomingEvent>
+    let feedbackStream: AsyncStream<IncomingFeedback>
     private let sink: AsyncStream<IncomingEvent>.Continuation
+    private let feedbackSink: AsyncStream<IncomingFeedback>.Continuation
     override init() {
-        (stream,sink) = AsyncStream.makeStream(of:IncomingEvent.self,bufferingPolicy:.bufferingOldest(32))
+        (stream,sink) = AsyncStream.makeStream(of:IncomingEvent.self,bufferingPolicy:.bufferingOldest(128))
+        (feedbackStream,feedbackSink) = AsyncStream.makeStream(of:IncomingFeedback.self,bufferingPolicy:.bufferingOldest(256))
         super.init()
     }
     func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
-        if dataChannel.readyState == .closed { sink.finish() }
+        if dataChannel.readyState == .closed {
+            sink.finish()
+            feedbackSink.finish()
+        }
     }
     func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
-        if case .dropped = sink.yield(IncomingEvent(data:buffer.data,arrival:ProcessInfo.processInfo.systemUptime)) { sink.finish() }
+        let arrival = ProcessInfo.processInfo.systemUptime
+        if let fast = ReplyPipeline.extractFastFeedback(from:buffer.data) {
+            if case .ignore = fast { return }
+            if case .dropped = feedbackSink.yield(IncomingFeedback(feedback:fast,arrival:arrival)) {
+                if case .inkBatch = fast {
+                    if case .dropped = sink.yield(IncomingEvent(data:buffer.data,arrival:arrival)) { sink.finish() }
+                }
+            }
+            return
+        }
+        if case .dropped = sink.yield(IncomingEvent(data:buffer.data,arrival:arrival)) { sink.finish() }
     }
-    func finish() { sink.finish() }
+    func finish() {
+        sink.finish()
+        feedbackSink.finish()
+    }
 }
 
 @MainActor @Observable final class GlideLive {
@@ -38,26 +63,40 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private(set) var message = ""
     private(set) var note: SessionNote?
     private var lastHelp: (text:String, time:Double)?
+    private var lastServerReplyAt = -Double.infinity
     private var noteExpiry: Task<Void,Never>?
     private var acceptingNotesSince = Double.infinity
 
     private func display(_ next: SessionNote?, arrival: Double? = nil) {
         guard streaming else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if ReplyPipeline.shouldIgnoreDisplay(
+            incoming:next,
+            current:note,
+            isLocal:arrival == nil,
+            sinceLastServerReply:now - lastServerReplyAt
+        ) { return }
         if let next, next.kind == .help, arrival == nil {
-            let now = ProcessInfo.processInfo.systemUptime
             if let lastHelp, lastHelp.text == next.text, now - lastHelp.time < 15 { return }
             lastHelp = (next.text,now)
         }
-        if next?.kind == .progress && note?.kind == .reply { return }
         guard note != next || arrival != nil else { return }
         let start = ProcessInfo.processInfo.systemUptime
         noteExpiry?.cancel()
         note = next
+        if let next, next.needsAlert, arrival != nil {
+            lastServerReplyAt = start
+        }
         var islandRequested: Bool?
         if let next {
-            let preview = next.islandPreview(hidden:UserDefaults.standard.bool(forKey:"replies.private"))
+            let hidePreview = UserDefaults.standard.bool(forKey:"replies.private")
+            let preview = next.islandPreview(hidden:hidePreview)
             if next.needsAlert {
-                islandRequested = activity.requestReply(preview)
+                let requested = activity.requestReply(preview,hidden:hidePreview)
+                islandRequested = requested
+                if !requested && leftApp {
+                    deliverFallbackNotification(preview,hidden:hidePreview)
+                }
             } else {
                 activity.update(.feedback(preview))
             }
@@ -68,14 +107,42 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             notice:next.flatMap { GlideReport.Notice(rawValue:$0.kind.rawValue) } ?? .cleared,
             islandRequested:islandRequested)
         guard let next else { return }
+        let lifetime: Int = switch next.kind {
+        case .reply: 24
+        case .done, .help: 18
+        case .progress: 5
+        }
         noteExpiry = Task { [weak self] in
-            do { try await Task.sleep(for:.seconds(next.kind == .reply ? 24 : 5)) } catch { return }
+            do { try await Task.sleep(for:.seconds(lifetime)) } catch { return }
             self?.display(nil)
+        }
+    }
+
+    private func deliverFallbackNotification(_ preview: SessionNote, hidden: Bool) {
+        let title = SessionActivity.alertTitle(for:preview.kind,hidden:hidden)
+        let body = hidden ? "Open Skydive to read the reply." : preview.text
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            let status = settings.authorizationStatus
+            guard status == .authorized || status == .provisional else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            content.interruptionLevel = .active
+            let request = UNNotificationRequest(
+                identifier:"skydive-reply-\(UUID().uuidString)",
+                content:content,
+                trigger:nil
+            )
+            try? await center.add(request)
         }
     }
 
     private func clearNotes() {
         lastHelp = nil
+        lastServerReplyAt = -Double.infinity
         acceptingNotesSince = .infinity
         noteExpiry?.cancel()
         noteExpiry = nil
@@ -88,6 +155,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     @ObservationIgnored private let activity = SessionActivity()
     private var run: Task<Void,Never>?
     private var pump: Task<Void,Never>?
+    private var feedbackPump: Task<Void,Never>?
     private var heartbeat: Task<Void,Never>?
     private var audioMonitor: Task<Void,Never>?
     private(set) var audioReady = false
@@ -182,6 +250,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         diagnostics.sharing(true)
         acceptingNotesSince = ProcessInfo.processInfo.systemUptime
         issue = nil
+        activity.ensureActive()
         activity.update(.ready)
         if let capture { activity.follow(capture) }
         monitorAudio()
@@ -311,6 +380,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         guard active, leftApp != value else { return }
         cancelContact()
         leftApp = value
+        activity.setBackgrounded(value)
         guard connected else {
             if value { stop("Stay in Skydive while the session connects.", .setupInterrupted) }
             return
@@ -359,6 +429,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         }
         frameModel = nil
         heartbeat?.cancel(); heartbeat = nil
+        feedbackPump?.cancel(); feedbackPump = nil
         run?.cancel(); pump?.cancel(); run = nil; pump = nil
         events?.finish(); events = nil
         channel?.delegate = nil; channel?.close(); channel = nil
@@ -465,6 +536,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         let parameters = screen.sender.parameters
         parameters.degradationPreference = NSNumber(value:RTCDegradationPreference.maintainResolution.rawValue)
         screen.sender.parameters = parameters
+        activity.setBackgrounded(leftApp)
         activity.start()
         diagnostics.connected()
         connected = true
@@ -474,10 +546,12 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         let (signals,signal) = AsyncStream<Void>.makeStream(bufferingPolicy:.bufferingNewest(1))
         model.liveFrameSignal = signal
         // Also check for disconnection or a stalled stream without new frames.
-        heartbeat = Task {
+        // Wake faster while waiting for a post-action screenshot so responses arrive sooner.
+        heartbeat = Task { [weak self] in
             while !Task.isCancelled {
                 signal.yield(())
-                do { try await Task.sleep(for:.milliseconds(150)) } catch { return }
+                let fast = self.map { $0.feedback.pending != nil || Date() <= $0.shareAfter } ?? false
+                do { try await Task.sleep(for:fast ? .milliseconds(50) : .milliseconds(150),clock:.continuous) } catch { return }
             }
         }
         pump = Task {
@@ -573,12 +647,85 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 }
             }
         }
+        feedbackPump = Task(priority:.userInitiated) { [weak self] in
+            for await item in listener.feedbackStream {
+                guard !Task.isCancelled, let self else { return }
+                self.receiveFastFeedback(item.feedback,arrival:item.arrival)
+            }
+        }
         for await bytes in listener.stream {
             try Task.checkCancellation()
             try await receive(bytes.data,model,arrival:bytes.arrival)
         }
         try Task.checkCancellation()
         stop("Channel closed.", .channelClosed)
+    }
+
+    private func receiveFastFeedback(_ feedback: FastFeedback, arrival: Double) {
+        guard active else { return }
+        switch feedback {
+        case .ignore: return
+        case .label(let progress):
+            if !checking, arrival >= acceptingNotesSince { display(progress,arrival:arrival) }
+        case .inkBatch(let commands):
+            diagnostics.batch()
+            var results = [[String:Any]]()
+            var batchReply: SessionNote?
+            func flushReply() {
+                guard let reply = batchReply else { return }
+                batchReply = nil
+                display(reply,arrival:arrival)
+                ReplyInbox.shared.receive(SavedReply(id:UUID(),date:Date(),note:reply))
+            }
+            defer { flushReply() }
+            let allowed = streaming && arrival >= acceptingNotesSince
+            for (index,cmd) in commands.enumerated() {
+                if let result = receipts[cmd.id] { results.append(result); continue }
+                let began = ProcessInfo.processInfo.systemUptime
+                let handled = allowed && (cmd.note != nil || cmd.isClear)
+                if handled {
+                    if let reply = cmd.note {
+                        if reply.kind == .done {
+                            // Suppress routine action confirmations; acknowledge silently.
+                        } else {
+                            if let prior = batchReply, reply.kind == .reply {
+                                batchReply = prior.appending(reply)
+                            } else {
+                                flushReply()
+                                batchReply = reply
+                            }
+                            if !ReplyPipeline.nextInkCommandCoalesces(in:commands,after:index,receipts:receipts,allowed:allowed) {
+                                flushReply()
+                            }
+                        }
+                    } else if ReplyPipeline.shouldClearNote(note) {
+                        display(nil)
+                    }
+                }
+                if !handled { diagnostics.record(.feedback,allowed ? .unsupported : .paused,since:began,arrival:arrival) }
+                var result: [String:Any] = ["command_id":cmd.id,"status":handled ? "succeeded" : "failed",
+                    "timestamp":Int((ProcessInfo.processInfo.systemUptime-origin)*1e6)]
+                if !handled { result["code"] = "execution_failed" }
+                receipts[cmd.id] = result
+                results.append(result)
+            }
+            flushReply()
+            if !results.isEmpty {
+                do {
+                    let replyID = UUID().uuidString
+                    let reply: [String:Any] = ["type":"computer.command.results","event_id":replyID,"results":results,"held_modifiers":[String]()]
+                    let buffer = RTCDataBuffer(data:try JSONSerialization.data(withJSONObject:reply),isBinary:false)
+                    let sent = ProcessInfo.processInfo.systemUptime
+                    guard channel?.sendData(buffer) == true else {
+                        stop("Could not acknowledge command.", .replyFailed)
+                        return
+                    }
+                    diagnostics.sentReply(id:replyID,at:sent)
+                } catch {
+                    stop("Could not acknowledge command.", .replyFailed)
+                }
+            }
+        }
     }
 
     private func valid(_ f: RemoteDisplayFrame) -> Bool {
@@ -633,20 +780,24 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             // Text replies never enter the touch or keyboard decoder.
             if kind == "computer.ink" || kind == "computer.annotations.clear" {
                 let reply = SessionNote.ink(body)
-                let allowed = streaming && !checking && arrival >= acceptingNotesSince
+                let allowed = streaming && arrival >= acceptingNotesSince
                 let handled = allowed && (reply != nil || kind == "computer.annotations.clear")
                 if handled {
                     if let reply {
-                        if let prior = batchReply, reply.kind == .reply {
-                            batchReply = prior.appending(reply)
+                        if reply.kind == .done {
+                            // Suppress routine action confirmations; acknowledge silently.
                         } else {
-                            flushReply()
-                            batchReply = reply
+                            if let prior = batchReply, reply.kind == .reply {
+                                batchReply = prior.appending(reply)
+                            } else {
+                                flushReply()
+                                batchReply = reply
+                            }
+                            if !ReplyPipeline.nextInkCoalesces(in:updates,after:index,receipts:receipts,allowed:allowed) {
+                                flushReply()
+                            }
                         }
-                        if !ReplyPipeline.nextInkCoalesces(in:updates,after:index,receipts:receipts,allowed:allowed) {
-                            flushReply()
-                        }
-                    } else { display(nil) }
+                    } else if ReplyPipeline.shouldClearNote(note) { display(nil) }
                 }
                 if !handled { diagnostics.record(.feedback,allowed ? .unsupported : .paused,since:began,arrival:arrival) }
                 var result: [String:Any] = ["command_id":id,"status":handled ? "succeeded" : "failed",

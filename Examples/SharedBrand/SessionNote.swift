@@ -28,7 +28,7 @@ struct SessionNote: Codable, Hashable, Sendable {
     }
 
     var needsAlert: Bool {
-        kind != .progress
+        kind == .reply || kind == .help
     }
 
     func islandPreview(hidden: Bool) -> SessionNote {
@@ -55,7 +55,9 @@ struct SessionNote: Codable, Hashable, Sendable {
     static func ink(_ body: [String:Any]) -> SessionNote? {
         guard body["type"] as? String == "computer.ink" else { return nil }
         let ink = body["ink"] as? [String:Any] ?? body
-        guard (ink["tool"] ?? body["tool"]) as? String == "text1" else { return nil }
+        guard let tool = (ink["tool"] ?? body["tool"]) as? String,
+              tool.caseInsensitiveCompare("text1") == .orderedSame
+                  || tool.caseInsensitiveCompare("text") == .orderedSame else { return nil }
         guard let reply = SessionNote(.reply,(ink["text"] ?? body["text"]) as? String) else { return nil }
         for (prefix,kind) in [("[done]",Kind.done),("[help]",.help)] where reply.text.lowercased().hasPrefix(prefix) {
             return SessionNote(kind,String(reply.text.dropFirst(prefix.count)))

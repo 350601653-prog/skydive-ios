@@ -54,7 +54,7 @@ print("App link routes, opt-in, foreground, retry and reply isolation passed")
 let answer = SessionNote.ink(ink)!
 precondition(answer.text == "Meet at 3." && answer.kind == .reply)
 precondition(answer.islandText == "Meet at 3.")
-precondition(SessionNote(.done,"Done")!.needsAlert)
+precondition(!SessionNote(.done,"Done")!.needsAlert)
 precondition(SessionNote(.reply,"A longer answer")!.islandText == "A longer …")
 for (name,app) in [("spotify",QuickLaunch.spotify),("clock",.clock),("maps",.maps)] {
     let token = "[[skydive:\(name)]]"
@@ -76,6 +76,8 @@ for (prefix,kind) in [("[done]",SessionNote.Kind.done),("[help]",.help)] {
 }
 precondition(SessionNote.ink(["type":"computer.ink","tool":"text1","text":"[done]"]) == nil)
 precondition(SessionNote.ink(["type":"computer.ink","ink":["tool":"text1","text":"hi"]])?.text == "hi")
+precondition(SessionNote.ink(["type":"computer.ink","tool":"text","text":"hi"])?.text == "hi")
+precondition(SessionNote.ink(["type":"computer.ink","tool":"TEXT1","text":"hi"])?.text == "hi")
 precondition(SessionNote.ink(["type":"computer.text","text":"private","tool":"text1"]) == nil)
 precondition(SessionNote.ink(["type":"computer.ink","text":"private","tool":"pen"]) == nil)
 precondition(SessionNote.label(["type":"computer.label.updated","title":"Looking…"])?.kind == .progress)
@@ -226,9 +228,10 @@ let firstTime = Date(timeIntervalSinceReferenceDate:1000)
 let firstReply = SavedReply(id:UUID(),date:firstTime,note:long)
 for kind in [SessionNote.Kind.done,.help,.reply,.progress] {
     let note = SessionNote(kind,"Example")!
-    precondition(note.needsAlert == (kind != .progress))
+    let alerts = kind == .reply || kind == .help
+    precondition(note.needsAlert == alerts)
     precondition(note.islandPreview(hidden:false).text == "Example")
-    precondition(note.islandPreview(hidden:true).text == (kind == .progress ? "Example" : "Message"))
+    precondition(note.islandPreview(hidden:true).text == (alerts ? "Message" : "Example"))
 }
 precondition(long.islandPreview(hidden:false).text.utf8.count <= 240)
 ReplyPipeline.receive(firstReply,into:&inboxItems,persist:{storage.saveAsync($0,to:replyFile)})
@@ -259,7 +262,55 @@ precondition(ReplyPipeline.nextInkCoalesces(in:batchUpdates,after:0,receipts:see
 precondition(!ReplyPipeline.nextInkCoalesces(in:batchUpdates,after:0,receipts:seenReceipts,allowed:false))
 precondition(!ReplyPipeline.nextInkCoalesces(in:batchUpdates,after:2,receipts:seenReceipts,allowed:true))
 precondition(!ReplyPipeline.nextInkCoalesces(in:batchUpdates,after:3,receipts:seenReceipts,allowed:true))
-print("Island routing, privacy, repeated answers, async storage and batch coalescing passed")
+// Off-main-actor fast-path classification for pure reply / label messages.
+let pureInkJSON = Data(#"{"type":"computer.commands","updates":[{"op":"ready","command_id":"r1","command":{"type":"computer.ink","tool":"text1","text":"Part A"}},{"op":"ready","command_id":"r2","command":{"type":"computer.ink","tool":"text","text":"Part B"}},{"op":"ready","command_id":"r3","command":{"type":"computer.annotations.clear"}}]}"#.utf8)
+guard case .inkBatch(let fastCmds) = ReplyPipeline.extractFastFeedback(from:pureInkJSON) else { fatalError("Expected fast ink batch") }
+precondition(fastCmds.count == 3 && fastCmds[0].note?.text == "Part A" && fastCmds[1].note?.text == "Part B" && fastCmds[2].isClear)
+precondition(ReplyPipeline.nextInkCommandCoalesces(in:fastCmds,after:0,receipts:[:],allowed:true))
+precondition(!ReplyPipeline.nextInkCommandCoalesces(in:fastCmds,after:1,receipts:[:],allowed:true))
+let mixedJSON = Data(#"{"type":"computer.commands","updates":[{"op":"ready","command_id":"m1","command":{"type":"computer.click","x":100.0,"y":200.0}},{"op":"ready","command_id":"m2","command":{"type":"computer.ink","tool":"text1","text":"Done"}}]}"#.utf8)
+precondition(ReplyPipeline.extractFastFeedback(from:mixedJSON) == nil)
+let labelJSON = Data(#"{"type":"computer.label.updated","title":"Thinking…"}"#.utf8)
+guard case .label(let fastLabel) = ReplyPipeline.extractFastFeedback(from:labelJSON) else { fatalError("Expected fast label") }
+precondition(fastLabel.kind == .progress && fastLabel.text == "Thinking…")
+let blankLabelJSON = Data(#"{"type":"computer.label.updated","title":"   "}"#.utf8)
+precondition(ReplyPipeline.extractFastFeedback(from:blankLabelJSON) == .ignore)
+let safetyJSON = Data(#"{"type":"computer.safety.started"}"#.utf8)
+precondition(ReplyPipeline.extractFastFeedback(from:safetyJSON) == nil)
+// Reply & help protection against annotations.clear, progress labels, stale local hints, and .done suppression.
+let replyNote = SessionNote(.reply,"72 degrees")!
+let doneNote = SessionNote(.done,"Went to home screen")!
+let helpNote = SessionNote(.help,"Unlock iPhone")!
+let progressNote = SessionNote(.progress,"Working…")!
+precondition(!ReplyPipeline.shouldClearNote(replyNote))
+precondition(!ReplyPipeline.shouldClearNote(helpNote))
+precondition(ReplyPipeline.shouldClearNote(progressNote))
+precondition(ReplyPipeline.shouldIgnoreDisplay(incoming:doneNote,current:nil,isLocal:false,sinceLastServerReply:10))
+precondition(ReplyPipeline.shouldIgnoreDisplay(incoming:progressNote,current:replyNote,isLocal:false,sinceLastServerReply:10))
+precondition(ReplyPipeline.shouldIgnoreDisplay(incoming:progressNote,current:helpNote,isLocal:false,sinceLastServerReply:10))
+precondition(ReplyPipeline.shouldIgnoreDisplay(incoming:helpNote,current:replyNote,isLocal:true,sinceLastServerReply:1.5))
+precondition(!ReplyPipeline.shouldIgnoreDisplay(incoming:helpNote,current:replyNote,isLocal:false,sinceLastServerReply:1.5))
+precondition(!ReplyPipeline.shouldIgnoreDisplay(incoming:replyNote,current:helpNote,isLocal:false,sinceLastServerReply:0.5))
+// IslandDispatchState priority preemption, foreground budget conservation, and post-alert hold.
+var dispatch = IslandDispatchState()
+precondition(!dispatch.canPublishWaveform(now:10,feedback:nil,sharingActive:true))
+dispatch.setBackgrounded(true)
+precondition(dispatch.canPublishWaveform(now:10,feedback:nil,sharingActive:true))
+let wavePlan = dispatch.scheduleNonAlert()
+precondition(wavePlan.startLoop && !dispatch.canPublishWaveform(now:10.04,feedback:nil,sharingActive:true))
+let replyPlan = dispatch.enqueueReply(replyNote,hidden:false,now:10.05)
+precondition(replyPlan.preemptNonAlert && replyPlan.startLoop && replyPlan.generation != wavePlan.generation)
+precondition(!dispatch.canPublishWaveform(now:10.06,feedback:replyNote,sharingActive:true))
+precondition(!dispatch.canPublishActionTurn(now:10.06,feedback:replyNote))
+let secondQueued = dispatch.enqueueReply(helpNote,hidden:false,now:10.06)
+precondition(!secondQueued.preemptNonAlert && !secondQueued.startLoop)
+precondition(dispatch.takeNextReply()?.note == helpNote)
+dispatch.didFinishAlert(now:10.08)
+dispatch.finishLoop(generation:replyPlan.generation)
+precondition(!dispatch.canPublishWaveform(now:12.0,feedback:nil,sharingActive:true))
+precondition(dispatch.canPublishWaveform(now:15.0,feedback:nil,sharingActive:true))
+dispatch.finishLoop(generation:wavePlan.generation) // Stale generation is ignored.
+print("Island routing, privacy, repeated answers, async storage, fast-path dispatch and priority scheduling passed")
 SWIFT
 swiftc -swift-version 6 -I "$tmp" -L "$tmp" -lCellUse -Xlinker -rpath -Xlinker "$tmp" Examples/SharedBrand/SessionNote.swift Examples/CellUseDemo/{GlideAccount,AccountUsage,GlideCommands,BrowserLogin,ReplyPipeline}.swift "$tmp/main.swift" -o "$tmp/check"
 "$tmp/check" "$tmp/reply-store"

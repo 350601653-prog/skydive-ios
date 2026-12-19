@@ -27,10 +27,22 @@ private struct Badge: View {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for:SkydiveAttributes.self) { context in
             HStack(spacing:14) {
-                Badge(size:48)
+                Badge(size:48,turns:context.state.turns)
                 VStack(alignment:.leading,spacing:3) {
-                    Text("Skydive").font(.headline)
-                    Text(context.state.issue?.title ?? (context.state.sharingActive ? "Sharing screen and microphone" : context.state.title)).font(.subheadline).foregroundStyle(.secondary)
+                    HStack(spacing:6) {
+                        Text("Skydive").font(.headline)
+                        if let note = context.state.feedbackNote, note.needsAlert {
+                            Text(context.state.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        }
+                    }
+                    if let issue = context.state.issue {
+                        Text(issue.title).font(.subheadline).foregroundStyle(.secondary)
+                    } else if let note = context.state.feedbackNote, note.needsAlert {
+                        Text(verbatim:note.text).font(.subheadline).lineLimit(3).privacySensitive()
+                    } else {
+                        Text(context.state.sharingActive ? "Sharing screen and microphone" : context.state.title)
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 Image(systemName:"chevron.right").foregroundStyle(.secondary)
@@ -45,15 +57,18 @@ private struct Badge: View {
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    if let issue = context.state.issue {
-                        Text(issue.hint).font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment:.leading,spacing:4) {
+                        if let issue = context.state.issue {
+                            Text(issue.hint).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if case .feedback(let note) = context.state.phase {
+                            Text(verbatim:note.text)
+                                .font(.subheadline).lineLimit(5).privacySensitive()
+                                .fixedSize(horizontal:false,vertical:true)
+                                .frame(maxWidth:.infinity,alignment:.leading)
+                        }
                     }
-                    if case .feedback(let note) = context.state.phase {
-                        Text(verbatim:note.text)
-                            .font(.subheadline).lineLimit(4).privacySensitive()
-                            .frame(maxWidth:.infinity,alignment:.leading)
-                            .padding(.horizontal,8).padding(.bottom,6)
-                    }
+                    .padding(.horizontal,8).padding(.bottom,6)
                 }
             } compactLeading: {
                 Badge(size:22,turns:context.state.turns)
@@ -61,6 +76,21 @@ private struct Badge: View {
                 if context.state.issue != nil {
                     Image(systemName:"exclamationmark.circle").foregroundStyle(.orange)
                         .accessibilityLabel(context.state.title)
+                } else if let note = context.state.feedbackNote, note.needsAlert {
+                    HStack(spacing:3) {
+                        if note.kind == .done {
+                            Image(systemName:"checkmark.circle.fill")
+                                .font(.caption2).foregroundStyle(Color.green)
+                        } else if note.kind == .help {
+                            Image(systemName:"exclamationmark.circle.fill")
+                                .font(.caption2).foregroundStyle(Color.orange)
+                        }
+                        Text(verbatim:note.islandText)
+                            .font(.caption2.weight(.semibold))
+                            .lineLimit(1)
+                            .privacySensitive()
+                    }
+                    .accessibilityLabel(note.text)
                 } else if context.state.sharingActive {
                     VoiceBars(levels:context.state.levels)
                 } else if context.state.phase == .ready {
@@ -69,7 +99,18 @@ private struct Badge: View {
                     Image(systemName:"pause.fill").font(.caption2).foregroundStyle(.secondary)
                 }
             } minimal: {
-                Badge(size:22,turns:context.state.turns)
+                if let note = context.state.feedbackNote, note.needsAlert {
+                    let symbol = note.kind == .done ? "checkmark.circle.fill"
+                        : (note.kind == .help ? "exclamationmark.circle.fill" : "bubble.left.fill")
+                    let tint: Color = note.kind == .done ? .green
+                        : (note.kind == .help ? .orange : .cyan)
+                    Image(systemName:symbol)
+                        .font(.caption2)
+                        .foregroundStyle(tint)
+                        .accessibilityLabel(note.text)
+                } else {
+                    Badge(size:22,turns:context.state.turns)
+                }
             }
         }
     }
