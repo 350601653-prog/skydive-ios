@@ -298,6 +298,65 @@ change('Sources/DeviceHubLive/DeviceHubNativeSessionClient.swift', [(
     '    ) async throws(NativeSessionFailure) -> NativeSession {\n        let relay = DeviceHubNativeSessionRelay()',
     '    ) async throws(NativeSessionFailure) -> NativeSession {\n        if probeScreenshots {\n            return try await makeControlOnlySession(.screenshotProbe(request))\n        }\n        let relay = DeviceHubNativeSessionRelay()')])
 
+# Skydive uses the screenshot probe. Both DeviceHub session constructors
+# already pass nil for the receiver. Keep the transport's rejection path for unexpected video events.
+live = 'Sources/DeviceHubLive/'
+client = live + 'DeviceHubNativeSessionClient.swift'
+original, source = changes[client]
+assert source.count('            avConference: nil,\n') == 2
+source = source.replace('            avConference: nil,\n', '')
+source = source.replace('        avConference: DeviceHubAVConferenceSession?,\n', '')
+source = source.replace('            avConference: avConference,\n', '')
+source = source.replace('bind(relay, context: context, executor: executor)', 'bind(relay, executor: executor)')
+source = source.replace('        context: DeviceHubNativeCallbackContext,\n        executor:', '        executor:')
+source = source[:source.index('            receiverEvent:')] + source[source.index('            videoControl:'):]
+changes[client] = (original, source)
+
+# The relay also lives in the receiver file. Retain only the transport callbacks.
+relay = live + 'DeviceHubAVConferenceSession.swift'
+original = (reference / relay).read_text()
+source = 'import Foundation\n\n' + original[original.index('final class DeviceHubNativeSessionRelay:'):original.index('    typealias ReceiverEventHandler')]
+source += original[original.index('    typealias VideoNegotiationHandler'):original.index('    func receive(')]
+source += original[original.index('    func sendVideoControl('):original.index('/// Serial, single-use')].rstrip() + '\n'
+source = ''.join(line for line in source.splitlines(keepends=True) if 'receiverEvent' not in line)
+changes[relay] = (original, source)
+
+context = live + 'DeviceHubNativeCallbackContext.swift'
+original = (reference / context).read_text()
+source = original[:original.index('/// Reduces an AVConference')].rstrip() + '\n'
+source = source[:source.index('    func handleReceiverEvent(')] + source[source.index('    func beginClosing('):]
+source = source[:source.index('    private func handleDatagram(')] + source[source.index('    private func handleConfiguration('):]
+source = source.replace('case let .datagram(datagram):\n            handleDatagram(datagram)',
+                        'case .datagram:\n            fail(videoDatagramFailure)')
+source = source[:source.index('        case let .videoNegotiationAnswer')] + '''        case .videoNegotiationAnswer:
+            relay.completeVideoNegotiation(succeeded: false)
+            fail(NativeSessionFailure(
+                code: "video_receiver_rejected",
+                stage: "video_negotiation",
+                retryable: false
+            ))
+        }
+    }
+
+''' + source[source.index('    func handleMedia('):]
+changes[context] = (original, source)
+for path in (context, live + 'DeviceHubNativeSessionExecutor.swift'):
+    original = (reference / path).read_text()
+    source = changes.get(path, (original, original))[1]
+    source = source.replace('avConference != nil || videoBridge != nil', 'videoBridge != nil')
+    source = source.replace('AVConference callback queue', 'callback queue')
+    for line in (
+        'import DeviceHubPrivateMedia',
+        '    private let avConference: DeviceHubAVConferenceSession?',
+        '        avConference: DeviceHubAVConferenceSession? = nil,',
+        '        avConference: DeviceHubAVConferenceSession?,',
+        '        self.avConference = avConference',
+        '        avConference?.invalidate()',
+    ):
+        source = source.replace(line + '\n', '')
+    assert 'avConference' not in source
+    changes[path] = (original, source)
+
 patch = ''.join(''.join(difflib.unified_diff(old.splitlines(keepends=True), new.splitlines(keepends=True),
     fromfile='a/' + path, tofile='b/' + path)) for path, (old, new) in changes.items())
 destination = root / 'Patches/devicehub-media-diagnostics.patch'

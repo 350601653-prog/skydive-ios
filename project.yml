@@ -19,26 +19,6 @@ packages:
   DeviceHubKit:
     path: .build/devicehub/Packages/DeviceHubKit
 targets:
-  DeviceHubPrivateMedia:
-    type: framework
-    platform: iOS
-    sources:
-      - path: .build/devicehub/Sources/DeviceHubPrivateMedia/DHAVConferenceReceiver.mm
-      - path: .build/devicehub/Sources/DeviceHubPrivateMedia/include
-        headerVisibility: public
-    dependencies:
-      - sdk: Foundation.framework
-      - sdk: QuartzCore.framework
-    settings:
-      base:
-        CLANG_CXX_LANGUAGE_STANDARD: "c++20"
-        CLANG_ENABLE_MODULES: YES
-        CLANG_ENABLE_OBJC_ARC: YES
-        DEFINES_MODULE: YES
-        GENERATE_INFOPLIST_FILE: YES
-        MACH_O_TYPE: staticlib
-        PRODUCT_MODULE_NAME: DeviceHubPrivateMedia
-        SKIP_INSTALL: YES
   DeviceHubLive:
     type: library.static
     platform: iOS
@@ -47,8 +27,6 @@ targets:
     dependencies:
       - framework: .build/devicehub/Rust/Artifacts/DeviceHubFFI.xcframework
         embed: false
-        link: false
-      - target: DeviceHubPrivateMedia
         link: false
       - package: DeviceHubKit
         product: DeviceHubCore
@@ -132,8 +110,6 @@ targets:
       Release: Config/Project.xcconfig
     dependencies:
       - target: DeviceHubLive
-        embed: false
-      - target: DeviceHubPrivateMedia
         embed: false
       - framework: .build/devicehub/Rust/Artifacts/DeviceHubFFI.xcframework
         embed: false
