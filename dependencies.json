@@ -2,6 +2,12 @@
   "deviceHub": {
     "repository": "https://github.com/JaviSoto/device-hub-ios.git",
     "revision": "1fcdfb0a6799b62f05625d0cbb359bec57256b94",
+    "rustLockPatch": {
+      "path": "Patches/devicehub-cargo-lock.patch",
+      "sha256": "00ab2d037e8866609b3c0e6b629d0813567dce738978653abc7a09fb8dfddb5e",
+      "before": "23d479c6a31caccd4fd52f759f5dbc24fb8c8c542d78af6478a6d20ee5da1f93",
+      "after": "4a8b1b0dc264dd7fa57044cb5ecf136c517d66f216ece2a241ca3165b30dc9aa"
+    },
     "probePatch": {
       "path": "Patches/devicehub-media-diagnostics.patch",
       "sha256": "be450f05af57a786b964ef5926b142797dba8a117902b3996564cb5b7df750fb",
