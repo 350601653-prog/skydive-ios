@@ -572,3 +572,456 @@
          let relay = DeviceHubNativeSessionRelay()
          let videoBridge: NativeVideoEventBridge
          do {
+@@ -144,10 +152,9 @@
+             generation: request.generation,
+             context: context,
+             relay: relay,
+-            avConference: nil,
+             cleanupSurface: {}
+         )
+-        guard bind(relay, context: context, executor: executor) else {
++        guard bind(relay, executor: executor) else {
+             try await rollback(
+                 executor,
+                 preserving: Self.invalidStateFailure
+@@ -229,10 +236,9 @@
+             generation: creation.generation,
+             context: context,
+             relay: relay,
+-            avConference: nil,
+             cleanupSurface: {}
+         )
+-        guard bind(relay, context: context, executor: executor) else {
++        guard bind(relay, executor: executor) else {
+             try await rollback(
+                 executor,
+                 preserving: Self.invalidStateFailure
+@@ -299,7 +305,6 @@
+         generation: SessionGeneration,
+         context: DeviceHubNativeCallbackContext,
+         relay: DeviceHubNativeSessionRelay,
+-        avConference: DeviceHubAVConferenceSession?,
+         cleanupSurface: @escaping @Sendable () async -> Void
+     ) -> DeviceHubNativeSessionExecutor {
+         DeviceHubNativeSessionExecutor(
+@@ -308,20 +313,15 @@
+             context: context,
+             retainedContext: Unmanaged.passRetained(context),
+             relay: relay,
+-            avConference: avConference,
+             cleanupSurface: cleanupSurface
+         )
+     }
+ 
+     private func bind(
+         _ relay: DeviceHubNativeSessionRelay,
+-        context: DeviceHubNativeCallbackContext,
+         executor: DeviceHubNativeSessionExecutor
+     ) -> Bool {
+         relay.bind(
+-            receiverEvent: { [weak context] event in
+-                context?.handleReceiverEvent(event)
+-            },
+             videoControl: { [weak executor] datagram in
+                 executor?.enqueueVideoControl(datagram)
+             },
+--- a/Sources/DeviceHubLive/DeviceHubAVConferenceSession.swift
++++ b/Sources/DeviceHubLive/DeviceHubAVConferenceSession.swift
+@@ -1,18 +1,10 @@
+-import DeviceHubPrivateMedia
+ import Foundation
+ 
+-/// One-time routing bridge created before either side of a native session.
+-///
+-/// AVConference handlers capture this relay weakly. Binding closures later
+-/// avoids a receiver/context ownership cycle while preserving callback order.
+ final class DeviceHubNativeSessionRelay: @unchecked Sendable {
+-    typealias ReceiverEventHandler =
+-        @Sendable (DHAVConferenceReceiverEvent) -> Void
+     typealias VideoNegotiationHandler = @Sendable (Bool) -> Void
+     typealias VideoControlHandler = @Sendable (Data) -> Void
+ 
+     private struct Handlers {
+-        var receiverEvent: ReceiverEventHandler?
+         var videoControl: VideoControlHandler?
+         var videoNegotiation: VideoNegotiationHandler?
+     }
+@@ -22,30 +14,20 @@
+ 
+     /// Installs both routes exactly once.
+     func bind(
+-        receiverEvent: @escaping ReceiverEventHandler,
+         videoControl: @escaping VideoControlHandler,
+         videoNegotiation: @escaping VideoNegotiationHandler
+     ) -> Bool {
+         lock.lock()
+         defer { lock.unlock() }
+         guard
+-            handlers.receiverEvent == nil,
+             handlers.videoControl == nil,
+             handlers.videoNegotiation == nil
+         else {
+             return false
+         }
+-        handlers.receiverEvent = receiverEvent
+         handlers.videoControl = videoControl
+         handlers.videoNegotiation = videoNegotiation
+         return true
+-    }
+-
+-    func receive(_ event: DHAVConferenceReceiverEvent) {
+-        let operation = lock.withLock {
+-            handlers.receiverEvent
+-        }
+-        operation?(event)
+     }
+ 
+     func sendVideoControl(_ data: Data) {
+@@ -68,132 +50,3 @@
+         }
+     }
+ }
+-
+-/// Serial, single-use wrapper around one retained AVConference receiver.
+-///
+-/// Offer creation, answer configuration, start, datagram ingestion, and
+-/// invalidation all execute on the receiver's callback queue. The wrapper owns
+-/// no Rust handle and never calls back into session teardown.
+-struct DeviceHubAVConferenceSession: @unchecked Sendable {
+-    struct Operations: @unchecked Sendable {
+-        let configureAndStart: (Data) throws -> Void
+-        let ingest: (Data) throws -> Void
+-        let invalidate: () -> Void
+-        let makeOffer: () throws -> Data
+-    }
+-
+-    private let operations: Operations
+-
+-    init(operations: Operations) {
+-        self.operations = operations
+-    }
+-
+-    static func live(
+-        relay: DeviceHubNativeSessionRelay,
+-        queueLabel: String
+-    ) throws -> Self {
+-        try AVConferenceReceiver.validateRuntimeContract()
+-
+-        let queue = DispatchQueue(label: queueLabel)
+-        let receiver = AVConferenceReceiver(
+-            callbackQueue: queue,
+-            outboundDatagramHandler: { [weak relay] datagram in
+-                relay?.sendVideoControl(datagram)
+-            },
+-            eventHandler: { [weak relay] event, error in
+-                traceReceiverFailure(event: event, error: error)
+-                relay?.receive(event)
+-            }
+-        )
+-        return Self(
+-            operations: Operations(
+-                configureAndStart: { answer in
+-                    try queue.sync {
+-                        try receiver.configure(
+-                            withNegotiatorAnswer: answer
+-                        )
+-                        try receiver.start()
+-                    }
+-                },
+-                ingest: { datagram in
+-                    try queue.sync {
+-                        try receiver.ingestInboundDatagram(datagram)
+-                    }
+-                },
+-                invalidate: {
+-                    queue.sync {
+-                        receiver.invalidate()
+-                    }
+-                },
+-                makeOffer: {
+-                    try queue.sync {
+-                        try receiver.makeNegotiatorOffer()
+-                    }
+-                }
+-            )
+-        )
+-    }
+-
+-    func configureAndStart(answer: Data) throws {
+-        try operations.configureAndStart(answer)
+-    }
+-
+-    func ingest(_ datagram: Data) throws {
+-        try operations.ingest(datagram)
+-    }
+-
+-    func invalidate() {
+-        operations.invalidate()
+-    }
+-
+-    func makeOffer() throws -> Data {
+-        try operations.makeOffer()
+-    }
+-}
+-
+-/// Emits only AVConference's documented error classification when an attached
+-/// device console explicitly enables live protocol tracing.
+-private func traceReceiverFailure(
+-    event: DHAVConferenceReceiverEvent,
+-    error: (any Error)?
+-) {
+-    guard
+-        ProcessInfo.processInfo.environment[
+-            "DEVICE_HUB_BOOTSTRAP_TRACE"
+-        ] == "1",
+-        let error
+-    else {
+-        return
+-    }
+-    let nativeError = error as NSError
+-    let operation =
+-        nativeError.userInfo[DHAVConferenceErrorOperationKey] as? String
+-            ?? "none"
+-    let underlyingDomain =
+-        nativeError.userInfo[
+-            DHAVConferenceErrorUnderlyingDomainKey
+-        ] as? String ?? "none"
+-    let underlyingCode =
+-        nativeError.userInfo[
+-            DHAVConferenceErrorUnderlyingCodeKey
+-        ] as? NSNumber
+-    FileHandle.standardOutput.write(
+-        Data(
+-            (
+-                "devicehub.avconference event="
+-                    + String(describing: event)
+-                    + " domain="
+-                    + nativeError.domain
+-                    + " code="
+-                    + String(nativeError.code)
+-                    + " operation="
+-                    + operation
+-                    + " underlying_domain="
+-                    + underlyingDomain
+-                    + " underlying_code="
+-                    + String(underlyingCode?.intValue ?? 0)
+-                    + "\n"
+-            ).utf8
+-        )
+-    )
+-}
+--- a/Sources/DeviceHubLive/DeviceHubNativeCallbackContext.swift
++++ b/Sources/DeviceHubLive/DeviceHubNativeCallbackContext.swift
+@@ -1,7 +1,6 @@
+ import DeviceHubClient
+ import DeviceHubCore
+ import DeviceHubFFI
+-import DeviceHubPrivateMedia
+ import DeviceHubTransport
+ import Foundation
+ import OSLog
+@@ -34,7 +33,6 @@
+         category: "native-session"
+     )
+ 
+-    private let avConference: DeviceHubAVConferenceSession?
+     private var controlDecoder: DeviceHubNativeEventDecoder
+     private let controlContinuation:
+         AsyncThrowingStream<NativeSessionEvent, Error>.Continuation
+@@ -56,18 +54,16 @@
+         controlContinuation:
+         AsyncThrowingStream<NativeSessionEvent, Error>.Continuation,
+         relay: DeviceHubNativeSessionRelay,
+-        avConference: DeviceHubAVConferenceSession? = nil,
+         videoBridge: NativeVideoEventBridge? = nil,
+         now: @escaping @Sendable () -> Date = Date.init
+     ) {
+-        self.avConference = avConference
+         controlDecoder = DeviceHubNativeEventDecoder(
+             generation: generation
+         )
+         self.controlContinuation = controlContinuation
+         self.generation = generation
+         mediaDecoder =
+-            avConference != nil || videoBridge != nil
++            videoBridge != nil
+                 ? DeviceHubNativeMediaEventDecoder(generation: generation)
+                 : nil
+         self.now = now
+@@ -121,21 +117,13 @@
+                 emit(event)
+             }
+ 
+-        case let .videoNegotiationAnswer(answer):
+-            guard let avConference else {
+-                relay.completeVideoNegotiation(succeeded: false)
+-                fail(videoNegotiationFailure(for: nil))
+-                return
+-            }
+-            do {
+-                try avConference.configureAndStart(answer: answer)
+-                relay.completeVideoNegotiation(succeeded: true)
+-            } catch {
+-                let failure = videoNegotiationFailure(for: error)
+-                Self.log(failure, origin: "avconference")
+-                relay.completeVideoNegotiation(succeeded: false)
+-                fail(failure)
+-            }
++        case .videoNegotiationAnswer:
++            relay.completeVideoNegotiation(succeeded: false)
++            fail(NativeSessionFailure(
++                code: "video_receiver_rejected",
++                stage: "video_negotiation",
++                retryable: false
++            ))
+         }
+     }
+ 
+@@ -166,8 +154,8 @@
+         }
+ 
+         switch decoded {
+-        case let .datagram(datagram):
+-            handleDatagram(datagram)
++        case .datagram:
++            fail(videoDatagramFailure)
+ 
+         case let .configuration(configuration):
+             handleConfiguration(configuration)
+@@ -177,21 +165,6 @@
+ 
+         case let .discontinuity(discontinuity):
+             handleDiscontinuity(discontinuity)
+-        }
+-    }
+-
+-    private func handleDatagram(_ datagram: DeviceHubNativeVideoDatagram) {
+-        guard let avConference else {
+-            fail(videoDatagramFailure)
+-            return
+-        }
+-        do {
+-            try avConference.ingest(datagram.bytes)
+-        } catch {
+-            Self.logger.error(
+-                "AVConference rejected an inbound datagram"
+-            )
+-            fail(videoDatagramFailure)
+         }
+     }
+ 
+@@ -319,34 +292,6 @@
+         }
+     }
+ 
+-    func handleReceiverEvent(_ event: DHAVConferenceReceiverEvent) {
+-        DeviceHubNativeTrace.emit(
+-            "receiver_event=\(String(describing: event))"
+-        )
+-        switch event {
+-        case .didStart:
+-            return
+-
+-        case .didStop,
+-             .didFail,
+-             .didReceiveRTPTimeout,
+-             .didReceiveRTCPTimeout:
+-            Self.logger.error(
+-                "AVConference receiver terminated: \(String(describing: event), privacy: .public)"
+-            )
+-            fail(videoStreamFailure)
+-
+-        case .didRecoverFromRTCPTimeout:
+-            return
+-
+-        @unknown default:
+-            Self.logger.error(
+-                "AVConference receiver emitted an unknown terminal event"
+-            )
+-            fail(videoStreamFailure)
+-        }
+-    }
+-
+     func beginClosing() {
+         lock.withLock {
+             guard !isClosing else {
+@@ -511,41 +456,3 @@
+         )
+     }
+ }
+-
+-/// Reduces an AVConference error to a closed operation vocabulary without
+-/// retaining framework messages, payloads, device metadata, or answer bytes.
+-func videoNegotiationFailure(
+-    for error: (any Error)?
+-) -> NativeSessionFailure {
+-    let nativeError = error.map { $0 as NSError }
+-    let operation: String? =
+-        if let nativeError,
+-        nativeError.domain == DHAVConferenceErrorDomain {
+-            nativeError.userInfo[DHAVConferenceErrorOperationKey] as? String
+-        } else {
+-            nil
+-        }
+-    let stage = switch operation {
+-    case "applyNegotiatorAnswer":
+-        "video_apply_answer"
+-    case "generateStreamConfiguration":
+-        "video_generate_configuration"
+-    case "generateStreamOptions":
+-        "video_generate_options"
+-    case "validateInProcessMode":
+-        "video_validate_receiver"
+-    case "createVideoStream":
+-        "video_create_receiver"
+-    case "configureVideoStream":
+-        "video_configure_receiver"
+-    case "start":
+-        "video_start_receiver"
+-    default:
+-        "video_negotiation"
+-    }
+-    return NativeSessionFailure(
+-        code: "video_receiver_rejected",
+-        stage: stage,
+-        retryable: false
+-    )
+-}
+--- a/Sources/DeviceHubLive/DeviceHubNativeSessionExecutor.swift
++++ b/Sources/DeviceHubLive/DeviceHubNativeSessionExecutor.swift
+@@ -15,7 +15,6 @@
+         let failure: NativeSessionFailure?
+     }
+ 
+-    private let avConference: DeviceHubAVConferenceSession?
+     private let cancellationLock = NSLock()
+     private var cancellationTask: Task<NativeSessionFailure?, Never>?
+     private let cleanupSurface: @Sendable () async -> Void
+@@ -41,10 +40,8 @@
+         context: DeviceHubNativeCallbackContext,
+         retainedContext: Unmanaged<DeviceHubNativeCallbackContext>,
+         relay: DeviceHubNativeSessionRelay,
+-        avConference: DeviceHubAVConferenceSession?,
+         cleanupSurface: @escaping @Sendable () async -> Void
+     ) {
+-        self.avConference = avConference
+         self.cleanupSurface = cleanupSurface
+         self.context = context
+         self.functions = functions
+@@ -209,7 +206,7 @@
+     }
+ 
+     /// Enqueues one receiver-originated RTCP datagram without blocking the
+-    /// AVConference callback queue.
++    /// callback queue.
+     func enqueueVideoControl(_ datagram: Data) {
+         queue.async { [weak self] in
+             guard
+@@ -363,7 +360,6 @@
+ 
+         isClosing = true
+         context.beginClosing()
+-        avConference?.invalidate()
+ 
+         var firstFailure = teardownFailure
+         if let handle {
