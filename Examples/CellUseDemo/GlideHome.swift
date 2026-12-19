@@ -32,6 +32,8 @@ struct GlideHome: View {
     @AppStorage("skydive.shareConsent.v2") private var shareConsent = false
     @State private var share = false
     @State private var problem = ""
+    @State private var showReply = false
+    @State private var inbox = ReplyInbox.shared
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var textSize
@@ -41,8 +43,17 @@ struct GlideHome: View {
     private var title: String {
         if reconnect != nil { return "Getting ready…" }
         if live.connected {
+            if let issue = live.issue { return issue.title }
             if live.paused { return "Paused" }
             if live.quietInput { return "No sound detected" }
+            if let note = live.note {
+                switch note.kind {
+                case .reply: return "Reply"
+                case .done: return "Done"
+                case .help: return "Needs help"
+                case .progress: return "Working"
+                }
+            }
             return live.audioReady ? "Listening" : "Connecting…"
         }
         if live.active { return "Connecting…" }
@@ -52,7 +63,8 @@ struct GlideHome: View {
     }
     private var subtitle: String {
         if reconnect != nil { return "Keep your iPhone upright while Skydive connects." }
-        if live.active { return live.message }
+        if let issue = live.issue { return issue.hint }
+        if live.active { return live.quietInput || live.paused ? live.message : live.note?.text ?? live.message }
         if account.busy {
             if account.code.isEmpty { return "Finish signing in with OpenAI." }
             return copied ? "Paste the code on OpenAI’s page and approve. Tap Done to return." : "Copy the code and open OpenAI in one tap."
@@ -68,6 +80,26 @@ struct GlideHome: View {
         return canStart ? "Start session" : "Set up phone control"
     }
 
+    private func handleShortcut() {
+        guard phase == .active, SkydiveLaunch.shared.consume() else { return }
+        guard !live.active, reconnect == nil, !account.busy, !setup, !authorize,
+              !share, !inbox.presented, page == nil else { return }
+        if settings {
+            settings = false
+            problem = "Settings closed. Tap Start session when you’re ready."
+            return
+        }
+        account.restoreIfNeeded()
+        beginSharing()
+    }
+
+    private func beginSharing() {
+        if !account.signedIn { usingCode = false; authorize = true }
+        else if !canStart { setup = true }
+        else if shareConsent { startSession() }
+        else { share = true }
+    }
+
     private func startSession() {
         guard reconnect == nil, !live.active, account.signedIn else { return }
         problem = ""
@@ -75,6 +107,7 @@ struct GlideHome: View {
         reconnect = Task { @MainActor in
             defer { reconnect = nil }
             do {
+                guard !Task.isCancelled else { return }
                 let meter = Task { await account.usage() }
                 do { try await model.restorePhone() }
                 catch { meter.cancel(); throw error }
@@ -111,6 +144,13 @@ struct GlideHome: View {
             let content = VStack(spacing:0) {
                 HStack(spacing:7) { Image("SkydiveMark").resizable().frame(width:23,height:23); Text("Skydive") }.font(.title2.bold()).padding(.top,compact ? 16 : 26)
                     .frame(maxWidth:.infinity)
+                    .overlay(alignment:.topLeading) {
+                        if account.signedIn {
+                            Button { inbox.open() } label: {
+                                Image(systemName:"bubble.left.and.text.bubble.right").font(.title3).padding(12)
+                            }.accessibilityLabel("Replies").padding(.top,14).disabled(reconnect != nil)
+                        }
+                    }
                     .overlay(alignment:.topTrailing) {
                         Button { settings = true } label: {
                             Image(systemName:"gearshape").font(.title3).padding(12)
@@ -127,11 +167,20 @@ struct GlideHome: View {
                 Text(title).font(.system(size:30,weight:.bold)).tracking(-0.9).padding(.top,compact ? 16 : 40)
                     .contentTransition(.opacity)
                     .animation(reduceMotion ? nil : .easeInOut(duration:0.2),value:title)
-                Text(subtitle)
+                Text(verbatim:subtitle)
+                    .lineLimit(live.note == nil ? nil : 3)
+                    .privacySensitive(live.note != nil)
                     .contentTransition(.opacity)
                     .animation(reduceMotion ? nil : .easeInOut(duration:0.2),value:subtitle)
                     .font(.body).lineSpacing(3).foregroundStyle(ink.opacity(0.73))
                     .frame(maxWidth:320).fixedSize(horizontal:false,vertical:true).padding(.top,12)
+                if live.note != nil && !live.quietInput {
+                    Button("Read full message") {
+                        if let saved = inbox.items.first, saved.note == live.note { inbox.open(saved.id) }
+                        else { showReply = true }
+                    }
+                        .font(.subheadline.weight(.medium)).padding(.top,8)
+                }
                 if !account.code.isEmpty {
                     Text(account.code).font(.title2.monospaced().bold()).privacySensitive().padding(.vertical,14)
                     Button {
@@ -165,10 +214,7 @@ struct GlideHome: View {
                     if let reconnect { reconnect.cancel() }
                     else if live.active { live.stop() }
                     else if account.busy { login?.cancel() }
-                    else if !account.signedIn { usingCode = false; authorize = true }
-                    else if !canStart { setup = true }
-                    else if shareConsent { startSession() }
-                    else { share = true }
+                    else { beginSharing() }
                 } label: {
                     HStack(spacing:10) {
                         if live.active { Image(systemName:"stop.fill") }
@@ -216,6 +262,23 @@ struct GlideHome: View {
         .preferredColorScheme(.light)
         .sensoryFeedback(.impact(weight:.light,intensity:0.75),trigger:live.connected) { was, now in !was && now }
         .sensoryFeedback(.impact(weight:.medium,intensity:0.85),trigger:live.connected) { was, now in was && !now }
+        .onChange(of:live.note) { _, note in if note == nil { showReply = false } }
+        .onChange(of:account.signedIn) { _, signedIn in
+            if !signedIn { inbox.presented = false; inbox.clear() }
+        }
+        .sheet(isPresented:$inbox.presented) { ReplyHistory(live:live,inbox:inbox) }
+        .sheet(isPresented:$showReply) {
+            NavigationStack {
+                ScrollView {
+                    Text(verbatim:live.note?.text ?? "").privacySensitive()
+                        .frame(maxWidth:.infinity,alignment:.leading).padding()
+                }.navigationTitle("Skydive").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("Done") { showReply = false } }
+                    .safeAreaInset(edge:.bottom) {
+                        Button("Stop session",role:.destructive) { live.stop() }.padding()
+                    }
+            }.presentationDetents([.medium,.large])
+        }
         .sheet(isPresented:$settings) {
             SkydiveSettings(model:model,account:account,diagnostics:live.diagnostics)
                 .onDisappear { if !account.signedIn { problem = "" } }
@@ -256,12 +319,14 @@ struct GlideHome: View {
             Button("Start listening") { shareConsent = true; startSession() }
             Button("Cancel",role:.cancel) {}
         } message: {
-            Text("Each time you tap Start, your screen and microphone, including visible notifications, will stream to OpenAI. Sharing continues when you return here until you tap Pause or Stop.")
+            Text("When you tap Start or run the Start Skydive shortcut, your screen and microphone, including visible notifications, will stream to OpenAI. Sharing continues when you return here until you tap Pause or Stop.")
         }
+        .onChange(of:SkydiveLaunch.shared.pending,initial:true) { _,_ in handleShortcut() }
         .onChange(of:phase) { _, phase in
             if phase == .background { reconnect?.cancel(); live.background(true) }
             if phase == .active { account.restoreIfNeeded(); live.background(false) }
             model.sceneChanged(isBackground:phase == .background, streamingAudio:live.streaming)
+            if phase == .active { handleShortcut() }
         }
     }
 }
@@ -272,6 +337,8 @@ private struct SkydiveSettings: View {
     let diagnostics: GlideDiagnostics
     @Environment(\.dismiss) private var dismiss
     @AppStorage("skydive.shareConsent.v2") private var consent = false
+    @AppStorage("launch.disabled") private var launchDisabled = false
+    @AppStorage("launch.alarmRoutine") private var alarmRoutine = false
     @State private var checkingPhone = false
     @State private var screenCheck = ""
     @State private var confirmSignOut = false
@@ -302,13 +369,39 @@ private struct SkydiveSettings: View {
                     Button { destination = .phone } label: {
                         Label("Phone control",systemImage:"iphone")
                     }
+                    NavigationLink {
+                        Form {
+                            Section("Set up the Action Button") {
+                                Text("1. Open iPhone Settings and choose Action Button.")
+                                Text("2. Swipe to Shortcut, then tap Choose a Shortcut.")
+                                Text("3. Search for Start Skydive and select it.")
+                            }
+                            Section {
+                                Text("Press and hold the Action Button to open Skydive. Unlock your iPhone if asked.")
+                                Text("Once set up, this starts sharing your screen and microphone with OpenAI. Your sharing confirmation setting still applies.")
+                            }
+                        }.navigationTitle("Action Button")
+                    } label: {
+                        Label("Action Button",systemImage:"button.vertical.left.press")
+                    }
                     NavigationLink { MicrophoneCheck() } label: {
                         Label("Test microphone",systemImage:"mic")
                     }
                     Button { destination = .usage } label: {
-                        Label("Usage & last run",systemImage:"chart.bar")
+                        Label("Usage & history",systemImage:"chart.bar")
                     }
                 }
+                Section {
+                    Toggle("Open apps directly",isOn:Binding(get:{ !launchDisabled },set:{ launchDisabled = !$0 }))
+                    if !launchDisabled { Toggle("Use my alarm shortcut",isOn:$alarmRoutine) }
+                } footer: {
+                    if alarmRoutine && !launchDisabled {
+                        Text("Say “Run my alarm shortcut” to run your saved Skydive Alarms shortcut once per session. Only enable this if you trust its actions.")
+                    } else if !launchDisabled {
+                        Text("Clock, Spotify and Maps can open without Search. The optional alarm routine requires a trusted shortcut named Skydive Alarms.")
+                    }
+                }
+                ReplyPreferences()
                 Section {
                     Button { checkingPhone = true } label: {
                         HStack {
@@ -374,6 +467,14 @@ private struct RunDetails: View {
     @State private var usage: AccountUsage?
     @State private var loading = true
     @State private var measuring = true
+    @State private var history: [GlideReport] = []
+    @State private var selected = 0
+    @State private var confirmDelete = false
+
+    private func label(_ index: Int) -> String {
+        let stamp = history[index].startedAt?.formatted(date:.abbreviated,time:.standard) ?? "Earlier run"
+        return index == 0 ? "Latest · " + stamp : stamp
+    }
     @Environment(\.dismiss) private var dismiss
     @State private var failed = false
 
@@ -396,7 +497,29 @@ private struct RunDetails: View {
                         else { Text("Account limits unavailable. Pull down to retry.") }
                     }
                 }
-                if let run = diagnostics.load() {
+                if history.indices.contains(selected) {
+                    let run = history[selected]
+                    Section("Session history") {
+                        Picker("Run",selection:$selected) {
+                            ForEach(history.indices,id:\.self) { i in Text(label(i)).tag(i) }
+                        }.pickerStyle(.navigationLink)
+                        if let build = run.build { LabeledContent("Build",value:build) }
+                        LabeledContent("Actions delivered",value:String(run.accepted))
+                        LabeledContent("Commands declined",value:String(run.declined))
+                        let helps = run.actions.filter { $0.notice == .help }
+                        if let last = helps.last {
+                            let resumed = run.actions.contains { $0.atMs > last.atMs && $0.result == .accepted }
+                            LabeledContent("Help shown",value:String(helps.count))
+                            LabeledContent("Input after last Help",value:resumed ? "Yes" : "None")
+                        }
+                        if let last = run.performance?.lastInputMs {
+                            LabeledContent("Time after last input",value:String(format:"%.1f s",Double(max(0,run.durationMs-last))/1000))
+                        }
+                        if let timeouts = run.performance?.navigationTimeouts {
+                            LabeledContent("Screen update timeouts",value:String(timeouts))
+                        }
+                    }
+
                     Section {
                         LabeledContent("Time sharing",value:"\(run.sharingMs/1000) s")
                         if let changes = run.usageChange, !changes.isEmpty {
@@ -405,9 +528,9 @@ private struct RunDetails: View {
                                 let label = change.seconds == 604800 ? "Weekly" : "\(change.seconds/3600) hour"
                                 LabeledContent(label,value:change.points == 0 ? "No visible change" : String(format:"%.2f%% used",change.points))
                             }
-                        } else if measuring { Text("Checking account change…").foregroundStyle(.secondary) }
+                        } else if measuring && selected == 0 { Text("Checking account change…").foregroundStyle(.secondary) }
                         else { Text("No comparable usage readings yet.").foregroundStyle(.secondary) }
-                    } header: { Text("Last run · estimated usage") }
+                    } header: { Text("Estimated usage") }
                     footer: { Text("Based on account changes during the run. Other sessions, rounding and delayed updates can affect this estimate.") }
 
                     if let perf = run.performance {
@@ -437,6 +560,9 @@ private struct RunDetails: View {
                             if let moving = perf.movingFrames {
                                 LabeledContent("Moving frames held back",value:String(moving))
                             }
+                            if let hits = perf.settleLimitHits {
+                                LabeledContent("Scroll waits reaching 2 seconds",value:String(hits))
+                            }
                             LabeledContent("Stale commands blocked",value:String(run.actions.filter { $0.result == .oldView }.count))
                             LabeledContent("Command batches",value:String(perf.batches))
                             LabeledContent("Waiting for frames",value:"\(perf.frameWaitMs) ms")
@@ -448,44 +574,83 @@ private struct RunDetails: View {
                     }
                     Section("Session") {
                         LabeledContent("End reason",value:run.end?.rawValue ?? "Incomplete report")
+                        if let code = run.serviceCode {
+                            LabeledContent("Service error",value:code)
+                            if let matched = run.errorReferencesLastReply {
+                                LabeledContent("Error references last reply",value:matched ? "Yes" : "No")
+                            }
+                            if let ms = run.errorAfterReplyMs {
+                                LabeledContent(ms < 0 ? "Error before reply" : "Error after reply",value:"\(abs(ms)) ms")
+                            }
+                            if let ms = run.errorQueueMs { LabeledContent("Error queued",value:"\(ms) ms") }
+                        }
                         LabeledContent("Duration",value:"\(run.durationMs/1000) s")
                         if let ms = run.phoneSetupMs { LabeledContent("Phone setup",value:"\(ms) ms") }
                         if let ms = run.firstSoundMs { LabeledContent("Start to first sound",value:"\(ms) ms") }
                         if let ms = run.connectionMs { LabeledContent("Live connection",value:"\(ms) ms") }
-                        LabeledContent("Inputs accepted",value:String(run.accepted))
-                        LabeledContent("Commands declined",value:String(run.declined))
                         LabeledContent("Audio interruptions",value:String(run.interruptions))
                         LabeledContent("Screen frames per second",value:String(format:"%.1f",run.fps))
                         LabeledContent("Average frame age",value:"\(run.meanFrameAgeMs) ms")
                         LabeledContent("Control stalls",value:String(run.stalls))
                     }
-                    Section("Recent commands") {
+                    Section("Timeline · newest first") {
+                        if run.omitted > 0 { Text("\(run.omitted) earlier events omitted") }
                         ForEach(run.actions.indices.reversed(),id:\.self) { i in
                             let action = run.actions[i]
-                            LabeledContent(action.kind.rawValue.capitalized,value:"\(action.result.rawValue) · \(action.durationMs) ms")
+                            RunEventRow(action:action)
                         }
                     }
                     Section {
-                        Button("Delete report",role:.destructive) {
-                            do { try diagnostics.delete(); dismiss() } catch { failed = true }
-                        }
+                        Button("Delete history",role:.destructive) { confirmDelete = true }
+                            .confirmationDialog("Delete all local session reports?",isPresented:$confirmDelete,titleVisibility:.visible) {
+                                Button("Delete all reports",role:.destructive) {
+                                    do { try diagnostics.delete(); dismiss() } catch { failed = true }
+                                }
+                            }
                         if failed { Text("Couldn’t delete the report.") }
                     } footer: {
-                        Text("Skydive keeps one local report with timing and action categories. It excludes screen images, audio and typed text. Starting another session replaces it.")
+                        Text("The last 20 runs stay on this iPhone. Reports contain timing and action categories, never screenshots, audio, typed text or replies.")
                     }
                 } else {
                     Text("No report yet. Your next live session will save a report here.")
                 }
             }
-            .navigationTitle("Usage & last run")
+            .navigationTitle("Usage & history")
             .task {
+                history = diagnostics.history()
                 usage = await account.usage()
                 loading = false
                 await diagnostics.waitForUsage()
+                history = diagnostics.history()
                 measuring = false
             }
             .refreshable { usage = await account.usage() }
             .toolbar { Button("Done") { dismiss() } }
         }
+    }
+}
+
+private struct RunEventRow: View {
+    let action: GlideReport.Action
+    var body: some View {
+        VStack(alignment:.leading,spacing:4) {
+            HStack {
+                Text(action.notice?.rawValue.capitalized ?? action.kind.rawValue.capitalized)
+                    .font(.subheadline.weight(.medium))
+                if let scroll = action.scroll { Text(scroll.rawValue).font(.caption) }
+                Spacer()
+                Text(String(format:"%.2f s",Double(action.atMs)/1000)).monospacedDigit()
+            }
+            if action.notice == nil {
+                Text("\(action.result.rawValue) · \(action.durationMs) ms")
+                if let link = action.link { Text(link.label) }
+                if let pickup = action.pickupMs, let service = action.serviceMs {
+                    Text("Pickup \(pickup) ms · App service \(service) ms")
+                }
+                if let ms = action.screenMs { Text("Screen updated in \(ms) ms") }
+                if action.timedOut == true { Text("Screen update timed out").foregroundStyle(.orange) }
+                if let delay = action.queueMs, delay > 0 { Text("Queued for \(delay) ms") }
+            }
+        }.font(.caption).foregroundStyle(.secondary)
     }
 }

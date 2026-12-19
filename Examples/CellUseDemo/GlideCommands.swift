@@ -125,16 +125,23 @@ struct GlideCursor {
         case "computer.scroll":
             let dx = (command["dx"] ?? command["delta_x"]) as? Double ?? 0
             let vertical = (command["dy"] ?? command["delta_y"] ?? command["y"]) as? Double ?? 0
+            guard dx.isFinite, vertical.isFinite else { throw invalid }
             if abs(dx) > abs(vertical) {
                 let start = dx < 0 ? 0.8 : 0.2
                 return .swipe(fromX:start,fromY:0.5,toX:1-start,toY:0.5,duration:0.35)
             }
-            guard let dy = (command["dy"] ?? command["delta_y"] ?? command["y"]) as? Double, dy != 0 else { throw invalid }
-            // Keep adjacent views overlapping. Small wheel corrections should
-            // move roughly one row, even on a tall screen.
-            let distance = min(0.32, max(0.08, abs(dy) * 0.02))
+            let dy = vertical
+            // One bounded gesture per fresh screen. The list's content
+            // displacement can differ from finger travel on iOS.
+            guard dy != 0 else { throw invalid }
+            let distance: Double
+            switch abs(dy) {
+            case ...3: distance = 0.08
+            case ...12: distance = 0.25
+            default: distance = 0.64
+            }
             let start = 0.5 + (dy < 0 ? distance : -distance) / 2
-            return .swipe(fromX:0.5,fromY:start,toX:0.5,toY:1-start,duration:0.35)
+            return .swipe(fromX:0.5,fromY:start,toX:0.5,toY:1-start,duration:distance < 0.4 ? 0.23 : 0.30)
         case "computer.hotkey":
             guard command["name"] as? String == "spotlight" else { throw invalid }
             // Spotlight gesture on the Home Screen.
@@ -144,6 +151,7 @@ struct GlideCursor {
                   PhoneAction.typeText(value).inputValidationError == nil else { throw invalid }
             return .typeText(value)
         case "computer.text":
+            guard !QuickLaunch.reserved(command) else { throw invalid }
             let action = PhoneAction.typeText(command["text"] as? String ?? "")
             guard action.inputValidationError == nil else { throw invalid }
             return action
@@ -178,16 +186,27 @@ struct NavigationFeedback {
     private(set) var vertical = false
 
     private(set) var tap = false
+    private(set) var target: CGPoint?
 
-    mutating func began(at lift: Date, vertical: Bool = false, tap: Bool = false) {
+    mutating func began(at lift: Date, vertical: Bool = false, tap: Bool = false, target: CGPoint? = nil) {
+        self.target = target
         self.tap = tap
         pending = lift
         self.vertical = vertical
     }
 
-    func ready(previous: Date, frame: Date) -> Bool {
+    func canSample(previous: Date, frame: Date) -> Bool {
         guard let pending else { return true }
-        let minimum = tap ? 0.12 : 0.35
+        if vertical || (tap && target != nil) {
+            return frame > previous && frame.timeIntervalSince(pending) >= 0.12
+        }
+        return ready(previous:previous,frame:frame)
+    }
+
+    func ready(previous: Date, frame: Date, switchChanged: Bool = false) -> Bool {
+        guard let pending else { return true }
+        if tap, target != nil, switchChanged, frame > previous, frame.timeIntervalSince(pending) >= 0.12 { return true }
+        let minimum = tap ? 0.12 : (vertical ? 0.24 : 0.35)
         return previous > pending && frame > previous && frame.timeIntervalSince(pending) >= minimum
     }
 
@@ -196,6 +215,7 @@ struct NavigationFeedback {
         pending = nil
         vertical = false
         tap = false
+        target = nil
         publishedAt = time
     }
 
@@ -204,5 +224,48 @@ struct NavigationFeedback {
         case "computer.inspect", "computer.sleep", "computer.wait": return true
         default: return pending == nil && arrival >= publishedAt
         }
+    }
+}
+
+// Local routing never forwards a supplied URL, shortcut name or arguments.
+// Only a complete reserved command can select one of three fixed app links.
+enum QuickLaunch: String, CaseIterable {
+    case clock = "f1", spotify = "f2", maps = "f3", routine = "f4"
+    var pairedTarget: UInt32? {
+        switch self {
+        case .clock: 1
+        case .spotify: 2
+        case .maps: 3
+        case .routine: nil
+        }
+    }
+    static let routineURL = URL(string:"shortcuts://run-shortcut?name=Skydive%20Alarms")!
+
+    static func reserved(_ command: [String:Any]) -> Bool {
+        command["type"] as? String == "computer.text" &&
+            (command["text"] as? String)?.lowercased().hasPrefix("[[skydive:") == true
+    }
+
+    static func parse(_ command: [String:Any]) -> Self? {
+        if reserved(command) {
+            guard command["modifiers"] == nil || (command["modifiers"] as? [Any])?.isEmpty == true else { return nil }
+            switch command["text"] as? String {
+            case "[[skydive:clock]]": return .clock
+            case "[[skydive:spotify]]": return .spotify
+            case "[[skydive:maps]]": return .maps
+            default: return nil
+            }
+        }
+        guard command["type"] as? String == "computer.press",
+              command["modifiers"] == nil || (command["modifiers"] as? [Any])?.isEmpty == true,
+              command["character"] == nil, command["keys"] == nil,
+              (command["count"] as? Int ?? 1) == 1,
+              let key = command["key"] as? String else { return nil }
+        return Self(rawValue:key.lowercased())
+    }
+
+    func permitted(disabled: Bool, routineEnabled: Bool, outside: Bool, attempted: Set<Self>) -> Bool {
+        guard !disabled, !attempted.contains(self) else { return false }
+        return self != .routine || (routineEnabled && !outside)
     }
 }

@@ -76,3 +76,90 @@ struct AudioHealth {
         return started ? .flowing : .pending
     }
 }
+
+struct VoiceMeter {
+    private var previous: UInt64 = 0
+
+    mutating func sample(_ snapshot:UInt64) -> [Int] {
+        defer { previous = snapshot }
+        guard snapshot != previous else { return [0,0,0,0,0] }
+        // Newest in the center, older samples spreading toward the edges.
+        return [3,1,0,2,4].map { Int((snapshot >> ($0 * 4)) & 15) }
+    }
+}
+
+// Fast attack and crisp release for compact Dynamic Island bars without
+// flooding ActivityKit. Tracks the newest 40 ms window (levels[2] and levels[1])
+// so speech onset is immediate and silence clears promptly without waiting for
+// older 60-100 ms history to age out.
+struct IslandEnvelope {
+    private var shown = [0,0,0,0,0]
+    private var level = 0
+    private var quiet = 0
+    private var ticks = 2
+    private var peak = 0
+
+    private static func shape(_ levels: [Int], center: Int) -> [Int] {
+        guard center > 0 else { return [0,0,0,0,0] }
+        func sample(_ index: Int) -> Int {
+            guard levels.indices.contains(index) else { return 0 }
+            return min(8,max(0,levels[index]))
+        }
+        let midLeft = min(8,max(sample(1),(center*3)/5,1))
+        let midRight = min(8,max(sample(3),(center*3)/5,1))
+        let outerLeft = min(7,max((sample(0)*3)/4,center/3,1))
+        let outerRight = min(7,max((sample(4)*3)/4,center/3,1))
+        return [outerLeft,midLeft,center,midRight,outerRight]
+    }
+
+    mutating func update(_ levels:[Int]) -> [Int]? {
+        let newest = levels.indices.contains(2) ? levels[2] : (levels.max() ?? 0)
+        let prior = levels.indices.contains(1) ? levels[1] : newest
+        let fresh = min(8,max(0,max(newest,prior)))
+        quiet = fresh < 2 ? min(2,quiet + 1) : 0
+        peak = max(peak,fresh)
+        ticks = min(4,ticks + 1)
+
+        if level == 0 {
+            guard fresh >= 2, ticks >= 2 else { return nil }
+            level = fresh
+            let next = Self.shape(levels,center:level)
+            ticks = 0
+            peak = 0
+            shown = next
+            return next
+        }
+
+        if quiet == 2 {
+            guard ticks >= 2 else { return nil }
+            level = 0
+            ticks = 0
+            peak = 0
+            shown = [0,0,0,0,0]
+            return shown
+        }
+
+        if quiet == 1 { return nil }
+
+        let fastAttack = fresh >= level + 2 && ticks >= 2
+        let cadence = ticks >= 3
+        guard fastAttack || cadence else { return nil }
+
+        let target = fastAttack ? fresh : (peak >= level ? peak : max(fresh,(level + fresh)/2))
+        let next = Self.shape(levels,center:target)
+        let delta = zip(next,shown).reduce(0) { $0 + abs($1.0 - $1.1) }
+        if target == level && delta < 3 {
+            peak = fresh
+            return nil
+        }
+        guard next != shown else {
+            peak = fresh
+            return nil
+        }
+        level = target
+        ticks = 0
+        peak = 0
+        shown = next
+        return next
+    }
+}

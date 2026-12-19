@@ -9,7 +9,7 @@ struct ScreenPacing {
     private var unchanged = 0
 
     mutating func shouldRender(_ stamp: Date, urgent: Bool) -> Bool {
-        let interval = urgent ? 0.08 : (unchanged >= 3 ? 0.32 : 0.125)
+        let interval = urgent ? 0.05 : (unchanged >= 3 ? 0.32 : 0.125)
         guard stamp.timeIntervalSince(lastAttempt) >= interval else { return false }
         lastAttempt = stamp
         return true
@@ -25,6 +25,8 @@ struct PreparedScreen: @unchecked Sendable {
     let buffer: CVPixelBuffer
     let duplicate: Bool
     var moving = false
+    var settleLimitReached = false
+    var switchChanged = false
 }
 
 actor SkydiveRenderer {
@@ -39,7 +41,39 @@ actor SkydiveRenderer {
         self.height = height
     }
 
-    func prepare(_ image:CGImage, time:Date, compareWith:Date?, scrollEnded:Date? = nil) -> PreparedScreen? {
+    // Only use the early frame for a localized green switch transition.
+    // Other taps, scrolling lists and unrelated animations use the normal gate.
+    private func changedSwitch(at point: CGPoint, base: UnsafeRawPointer, stride: Int) -> Bool {
+        guard point.x > 0.73, let previous, CVPixelBufferGetBytesPerRow(previous) == stride,
+              CVPixelBufferLockBaseAddress(previous,.readOnly) == kCVReturnSuccess else { return false }
+        defer { CVPixelBufferUnlockBaseAddress(previous,.readOnly) }
+        guard let old = CVPixelBufferGetBaseAddress(previous) else { return false }
+        let cx = Int(point.x * Double(width)), cy = Int(point.y * Double(height))
+        var gained = 0, lost = 0, outside = 0, samples = 0
+        for y in Swift.stride(from:height/12,to:height-height/12,by:max(1,width/160)) {
+            for x in Swift.stride(from:0,to:width,by:max(1,width/160)) {
+                let offset = y*stride + x*4
+                let a = old.load(fromByteOffset:offset,as:UInt32.self)
+                let b = base.load(fromByteOffset:offset,as:UInt32.self)
+                if abs(x-cx) < width/8 && abs(y-cy) < width/18 {
+                    func green(_ pixel: UInt32) -> Bool {
+                        let g = Int((pixel >> 8) & 255)
+                        return g > 120 && g > Int((pixel >> 16) & 255)+48 && g > Int(pixel & 255)+36
+                    }
+                    if green(a) && !green(b) { lost += 1 }
+                    if !green(a) && green(b) { gained += 1 }
+                    samples += 1
+                } else if a != b {
+                    outside += 1
+                    if outside > 24 { return false }
+                }
+            }
+        }
+        return samples > 0 && abs(gained-lost)*10 > samples
+    }
+
+    func prepare(_ image:CGImage, time:Date, compareWith:Date?, scrollEnded:Date? = nil,
+                 tapTarget: CGPoint? = nil, reference: Date? = nil) -> PreparedScreen? {
         guard !Task.isCancelled else { return nil }
         if pool == nil {
             let format: [CFString:Any] = [
@@ -77,8 +111,11 @@ actor SkydiveRenderer {
                 if let last = CVPixelBufferGetBaseAddress(previous) {
                     var changed = 0
                     var samples = 0
+                    var firstChanged = height
+                    var lastChanged = -1
                     let inset = height/6
                     for y in Swift.stride(from:inset,to:height-inset/2,by:max(1,height/160)) {
+                        let before = changed
                         for x in Swift.stride(from:width/32,to:width-width/32,by:max(1,width/96)) {
                             let offset = y * stride + x * 4
                             for channel in 0..<3 {
@@ -88,8 +125,18 @@ actor SkydiveRenderer {
                             }
                             samples += 1
                         }
+                        // Ignore isolated pixels when measuring how far changes span.
+                        if changed - before >= 2 {
+                            firstChanged = min(firstChanged,y)
+                            lastChanged = y
+                        }
                     }
-                    moving = changed * 100 > samples
+                    // A fading control can keep changing after list rows stop.
+                    // Give it an extra capture, then tolerate only a small patch
+                    // confined to one short strip. Hold distributed row shifts.
+                    let localized = time.timeIntervalSince(lift) >= 0.4 &&
+                        lastChanged - firstChanged < height/9 && changed * 100 <= samples * 4
+                    moving = changed * 100 > samples && !localized
                 }
             }
             previous = pixel
@@ -107,8 +154,9 @@ actor SkydiveRenderer {
                 return PreparedScreen(buffer:pixel,duplicate:true)
             }
         }
+        let changed = tapTarget.map { reference == previousTime && changedSwitch(at:$0,base:base,stride:stride) } ?? false
         previous = pixel
         previousTime = time
-        return PreparedScreen(buffer:pixel,duplicate:false)
+        return PreparedScreen(buffer:pixel,duplicate:false,settleLimitReached:scrollEnded != nil,switchChanged:changed)
     }
 }

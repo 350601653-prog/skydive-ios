@@ -25,7 +25,7 @@ struct AccountUsage: Decodable {
         }
     }
 
-    struct Change: Codable {
+    struct Change: Codable, Sendable {
         let seconds: Int
         let points: Double
     }

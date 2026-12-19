@@ -12,6 +12,45 @@ func sample(_ packets:Int, _ seconds:Double, energy:Double = 0) -> MediaCounters
     c.include(type:"media-source",values:["kind":"audio" as NSString,"totalSamplesDuration":NSNumber(value:seconds),"totalAudioEnergy":NSNumber(value:energy)])
     return c
 }
+var meter = VoiceMeter()
+let zero = [0,0,0,0,0]
+precondition(meter.sample(0) == zero)
+precondition(meter.sample(0x100012348) == [2,4,8,3,1])
+precondition(meter.sample(0x600012348) == [2,4,8,3,1])
+precondition(meter.sample(0x600012348) == zero)
+precondition(meter.sample(0xB00000000) == zero)
+print("Voice meter center, sustained speech, stale input and silence passed")
+var island = IslandEnvelope()
+precondition(island.update(zero) == nil)
+precondition(island.update([1,1,1,1,1]) == nil)
+let peak = [0,0,8,0,0]
+precondition(island.update(peak) == [2,4,8,4,2])
+for _ in 0..<600 { precondition(island.update(peak) == nil) }
+precondition(island.update(zero) == nil)
+precondition(island.update(zero) == zero)
+precondition(island.update(zero) == nil)
+// Stale outer-only history must not re-trigger after silence.
+precondition(island.update([2,0,0,0,0]) == nil)
+// Fresh onset triggers immediately on newest 40 ms window.
+precondition(island.update([0,0,2,0,0]) == [1,1,2,1,1])
+// Soft-to-loud fast attack catches loud vowel within 2 ticks (80 ms).
+precondition(island.update([0,2,8,0,0]) == nil)
+let attacked = island.update([2,8,8,0,0])
+precondition(attacked != nil && attacked![2] == 8)
+// Crisp release clears in 2 quiet ticks (80 ms) even while 60-100 ms outer slots still hold old speech.
+precondition(island.update([8,0,0,8,8]) == nil)
+precondition(island.update([0,0,0,0,8]) == zero)
+// Anti-flooding check: adversarial alternating input stays bounded (>= 2 ticks = 80 ms between updates).
+var flood = IslandEnvelope()
+var published = [Int]()
+for tick in 0..<250 {
+    let active = (tick % 3) == 0
+    let frame = active ? [0,8,8,0,0] : zero
+    if flood.update(frame) != nil { published.append(tick) }
+}
+precondition(!published.isEmpty && published.count <= 125)
+for i in 1..<published.count { precondition(published[i] - published[i-1] >= 2) }
+print("Island envelope fast attack, crisp release, noise gate and anti-flooding passed")
 let initial = sample(0,0)
 precondition(initial.audioPackets == 0 && initial.videoPackets == 100 && initial.energy == 0)
 var health = AudioHealth(now:0)
@@ -61,3 +100,26 @@ print("Audio counters, quiet input, stalled source, no outbound packets, recover
 SWIFT
 swiftc -swift-version 6 Examples/CellUseDemo/AudioHealth.swift "$tmp/main.swift" -o "$tmp/test"
 "$tmp/test"
+
+cat > "$tmp/wave.c" <<'C'
+#include "Waveform.h"
+#include <assert.h>
+#include <stdio.h>
+int main(void) {
+    Waveform w = {0};
+    int16_t audio[4800] = {0};
+    const int16_t amplitude[] = {60,110,-200,350,INT16_MIN};
+    for (int i=0; i<4800; i++) audio[i] = amplitude[i/960];
+    assert(waveformAppend(&w,audio,959)==0);
+    assert(waveformAppend(&w,audio+959,1)==0x100000001ULL);
+    assert(waveformAppend(&w,audio+960,3840)==0x500012348ULL);
+    int16_t quiet[4800] = {0};
+    assert(waveformAppend(&w,quiet,4800)==0xa00000000ULL);
+    for (int i=0;i<4800;i++) audio[i]=0;
+    audio[4750]=32767;
+    assert((waveformAppend(&w,audio,4800)&15)>0);
+    puts("20 ms PCM windows, split callbacks, clipping, quiet and short bursts passed");
+}
+C
+cc -std=c11 -IExamples/CellUseDemo "$tmp/wave.c" -o "$tmp/wave"
+"$tmp/wave"

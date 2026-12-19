@@ -7,6 +7,7 @@ enum PhoneMic {
         let audio = AVAudioSession.sharedInstance()
         try audio.setCategory(.record, mode:.measurement)
         try? audio.setPreferredSampleRate(48000)
+        try? audio.setPreferredIOBufferDuration(0.01)
         try audio.setActive(true)
         if let mic = audio.availableInputs?.first(where:{ $0.portType == .builtInMic }) {
             try audio.setPreferredInput(mic)
