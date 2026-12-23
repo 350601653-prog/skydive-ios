@@ -1,0 +1,40 @@
+workflows:
+  skydive-ipad:
+    name: Skydive iPad
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: "27.2"
+    scripts:
+      - name: Apply verified iPad changes
+        script: |
+          set -eu
+          python3 - <<'PY'
+          from pathlib import Path
+          from hashlib import sha256
+          import subprocess
+          src = Path('.github/workflows/build-ipad 2.yml').read_text()
+          block = src.split('          IPAD_PATCH: |\n', 1)[1].split('\n      - name:', 1)[0]
+          patch = ''.join(line[12:] + '\n' for line in block.split('\n')).encode()
+          if sha256(patch).hexdigest() != '66924d376c572ce15cedaa44ed4e745133855feb224549c2940ef447c89f0217':
+              raise SystemExit('Unexpected iPad patch')
+          subprocess.run(['git', 'apply', '--whitespace=nowarn', '-'], input=patch, check=True)
+          PY
+      - name: Build and check unsigned device IPA
+        script: |
+          set -eu
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v xcodegen || brew install xcodegen
+          command -v rg || brew install ripgrep
+          if ! command -v rustup; then
+            brew install rustup
+            export PATH="$(brew --prefix rustup)/bin:$PATH"
+          fi
+          result=0
+          bash Scripts/build-macos.sh || result=$?
+          ipa=.build/cell-use-demo-unsigned.ipa
+          python3 Scripts/check-skydive-ipa.py "$ipa"
+          cp "$ipa" Skydive-iPad-unsigned.ipa
+          exit "$result"
+    artifacts:
+      - Skydive-iPad-unsigned.ipa
